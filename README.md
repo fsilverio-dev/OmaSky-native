@@ -1,5 +1,48 @@
 # OmaSky
 
-Independent, open-source native desktop assistance for Omarchy. This repository is under initial development; no release is available yet.
+**Lightweight native desktop assistance for Omarchy.**
 
-The existing [Opensky-based research fork](https://github.com/fsilverio-dev/OmaSky) preserves our earlier experiments. This independent codebase starts with an Omarchy-native action runtime.
+OmaSky is an independent open-source project for Omarchy on Arch Linux with Hyprland. The goal is a small native runtime with terminal access, a Quickshell surface, live keybinding discovery and optional local AI. It is not an official Omarchy or OpenAI project.
+
+[Roadmap](ROADMAP.md) · [Architecture](docs/architecture.md) · [Research](docs/research.md) · [M0 issue](https://github.com/fsilverio-dev/OmaSky-native/issues/1) · [Contributing](CONTRIBUTING.md)
+
+## Status
+
+**Experimental M0; no release.** The CLI supports discovery and a narrow workspace-focus prototype. The native action path remains subject to reviewed real-session acceptance. There is no GUI, model integration, clipboard access, background daemon, microphone or screen capture yet.
+
+The runtime intentionally starts with no third-party Rust crates. On a live Omarchy desktop it expects the user-installed `omarchy-menu-keybindings`, `hyprctl`, `jq` and GNU `timeout` helpers. Rust 1.85 or newer and Cargo are needed for source builds. Run as a normal user; do not use sudo to launch OmaSky.
+
+## Build and synthetic tests
+
+From a reviewed checkout:
+
+```sh
+cargo test --locked --offline
+cargo build --release --locked --offline
+./target/release/omasky --help
+```
+
+Tests use fake desktop state or isolated mock helper programs, not a real compositor. CLI integration tests require Linux, `jq` and `timeout`. The build downloads no Rust crates. Hosted CI does not establish real Omarchy compatibility.
+
+## Read-only discovery on Omarchy
+
+After review, run in your existing Hyprland session:
+
+```sh
+./target/release/omasky doctor
+./target/release/omasky state
+./target/release/omasky bindings
+./target/release/omasky plan workspace 3
+```
+
+Discovery and plan do not dispatch a desktop action. The installed Omarchy helper may use its own local binding cache and inspect the user's configured Lua; OmaSky does not modify configuration or store binding metadata. Only recognized numeric workspace-focus actions are listed; other records are counted but not executed or printed.
+
+The separately named `apply workspace ID` command is an explicit single-action mutation, not a dry run. Do not run it on a personal desktop until the code is reviewed and the real-session test is authorized; choose a disposable workspace. It is not a general shortcut or shell runner. If the target is unsupported or state changes, it fails closed. Unverified outcomes are never retried automatically.
+
+## Direction
+
+The v1 core is reliable workspace/window navigation, current Omarchy keybindings, Universal copy/paste, a minimal theme-aware native interface, reversible installation and basic local Ollama support. Voice and visual guidance can follow.
+
+The earlier [Opensky research fork](https://github.com/fsilverio-dev/OmaSky) and separate DeskDive and Dive Makeup reference projects remain useful sources of evidence and ideas. This repository is an independent implementation; it does not contain their application code. Any future reuse must preserve the relevant license and source attribution. See [research notes](docs/research.md).
+
+Contributions are accepted under the [MIT license](LICENSE).

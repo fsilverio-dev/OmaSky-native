@@ -1,0 +1,10 @@
+[package]
+name = "omasky"
+version = "0.1.0-dev.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+description = "Omarchy-native desktop action runtime"
+publish = false
+
+[dependencies]
