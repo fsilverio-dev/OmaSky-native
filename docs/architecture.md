@@ -2,7 +2,7 @@
 
 ## Decision
 
-Start with an independent Rust CLI rather than migrating the original Electron application or importing all of DeskDive/Dive Makeup. M0 passed maintainer-confirmed real-session acceptance on Arch Linux, Omarchy and Hyprland 0.57.2. M1A extends the architecture while retaining M0 workspace semantics. Rust has no third-party crate dependencies in this spike; Omarchy supplies compositor tools, with system `jq` used for JSON filtering. Revisit the dependency tradeoff only when larger structured interfaces are needed.
+Start with an independent Rust CLI rather than migrating the original Electron application or importing all of DeskDive/Dive Makeup. M0 passed maintainer-confirmed real-session acceptance on Arch Linux, Omarchy and Hyprland 0.57.2. M1A extends the architecture while retaining M0 workspace semantics and has passed maintainer-approved real-session acceptance on the same platform. Rust has no third-party crate dependencies in this spike; Omarchy supplies compositor tools, with system `jq` used for JSON filtering. Revisit the dependency tradeoff only when larger structured interfaces are needed.
 
 ## Interfaces
 
@@ -41,7 +41,21 @@ No privileged install, persistent process, OmaSky data writes, screen capture, m
 - Locked, offline Rust build and tests on hosted Linux; integration fixtures replace compositor commands through a per-process temporary PATH.
 - Verified read-only discovery and plan on the actual supported Omarchy version.
 - After source review and explicit user consent, one disposable workspace action with the postcondition verified and no unintended input. Capture timings separately rather than claiming a latency target.
-- M0 real-session acceptance is maintainer-confirmed. M1A synthetic tests do not establish real-session behavior. After review and explicit maintainer authorization, use two disposable ordinary tiled windows in one normal workspace on the focused monitor. Run `bindings`, then `plan window right` with the left window focused, `apply window right`, `plan window left`, and `apply window left`. For a vertical split, focus the upper window and repeat with `down` and `up`. Check visual focus and the verified CLI result after each action; stop on an unexpected or unverified result. No live acceptance action was performed during M1A development.
+- M0 real-session acceptance is maintainer-confirmed.
+
+### M1A maintainer-approved real-session acceptance
+
+The maintainer verified implementation commit [`2c80ceaa321d05f94f6839ea2d7b3cfe27699549`](https://github.com/fsilverio-dev/OmaSky-native/commit/2c80ceaa321d05f94f6839ea2d7b3cfe27699549) on a ThinkPad running Arch Linux, Omarchy and Hyprland 0.57.2 ([issue #4](https://github.com/fsilverio-dev/OmaSky-native/issues/4), [PR #5](https://github.com/fsilverio-dev/OmaSky-native/pull/5)).
+
+| Check | Maintainer-observed result |
+| --- | --- |
+| Binding discovery | 259 native records, ten workspace slots, four directional bindings |
+| Unsupported topology | Three-window configuration correctly rejected |
+| Supported topology | Two disposable tiled terminals on workspace 3, dwindle layout |
+| Read-only planning | Left, right, up and down all succeeded |
+| Explicit execution | Left, right, up and down all verified successfully |
+
+The acceptance confirms the constrained two-window dwindle path on this installation. Master remains unverified in a real session. Other compositor versions, additional layouts and larger window topologies require separate validation. Non-atomic state checks, fail-closed eligibility, explicit single-action consent, and stopping after any unverified result remain applicable. The acceptance authorizes M1A review; broader lifecycle, movement, clipboard and release milestones remain pending.
 
 ## Interface references
 

@@ -5,7 +5,7 @@ This independent Omarchy project begins from the comparative research of the ear
 | Milestone | Goal |
 | --- | --- |
 | [M0](https://github.com/fsilverio-dev/OmaSky-native/issues/1) | Native workspace action architecture — accepted on Hyprland 0.57.2 |
-| [M1A](https://github.com/fsilverio-dev/OmaSky-native/issues/4) | Directional window navigation — synthetic implementation, real-session acceptance pending |
+| [M1A](https://github.com/fsilverio-dev/OmaSky-native/issues/4) | Directional window navigation — accepted on Hyprland 0.57.2 |
 | M1B–M1C | Window movement, lifecycle and Universal copy/paste safeguards |
 | M2 | Minimal Quickshell interface and theme matching |
 | M3 | Native top bar, independent identity, reversible installation |
@@ -27,7 +27,7 @@ Maintainer-confirmed real-session acceptance on 19 December 2026 on the ThinkPad
 
 Implement verified workspace/window focus, window movement and live keybinding discovery; support remaps, Universal copy/paste and selected native app actions. Distinguish clipboard data access from invoking an app's copy/paste binding. Never execute arbitrary model-generated shell/Lua. Introduce robust runtime cancellation and Stop semantics before multi-step actions. Use typed commands, consent boundaries and validated outcomes; no inference for deterministic known actions.
 
-M1A covers four typed directional native focus actions in a two-window tiled configuration. M1B introduces window-to-workspace movement and related refinements. M1C introduces runtime lifecycle, independent Stop and the focus-sensitive Universal copy/paste design. M1A requires reviewed real-session acceptance before it can be marked accepted.
+M1A covers four typed directional native focus actions in a two-window tiled configuration. M1B introduces window-to-workspace movement and related refinements. M1C introduces runtime lifecycle, independent Stop and the focus-sensitive Universal copy/paste design. M1A passed maintainer-approved real-session acceptance on Arch Linux, Omarchy and Hyprland 0.57.2 at commit `2c80ceaa321d05f94f6839ea2d7b3cfe27699549`. The session confirmed 259 discovered records, ten workspace slots, four directional bindings, correct three-window rejection and verified planning and execution in all four directions with two disposable tiled terminals on workspace 3 using dwindle. See [acceptance details](docs/architecture.md#acceptance). M1B and M1C remain planned.
 
 ## M2 — Omarchy appearance
 
