@@ -22,12 +22,21 @@ impl Fixture {
         fs::create_dir(&root).unwrap();
         let fixture = Self { root };
         fixture.write("workspace", "1\n");
+        fixture.write("monitor", "eDP-1\n");
+        fs::create_dir_all(fixture.path("state/omarchy/monitors")).unwrap();
         fixture.script(
             "hyprctl",
             r#"#!/bin/sh
 case "$1 $2" in
   "-j activeworkspace")
-    printf '{"id":%s}\n' "$(cat "$FIXTURE/workspace")"
+    printf '{"id":%s,"monitor":"%s"}\n' "$(cat "$FIXTURE/workspace")" "$(cat "$FIXTURE/monitor")"
+    ;;
+  "-j workspaces")
+    if [ -f "$FIXTURE/workspaces" ]; then
+      cat "$FIXTURE/workspaces"
+    else
+      printf '[{"id":%s,"monitor":"%s"}]\n' "$(cat "$FIXTURE/workspace")" "$(cat "$FIXTURE/monitor")"
+    fi
     ;;
   "-j activewindow")
     printf '{"address":"0x10","workspace":{"id":%s},"title":"fixture-secret-title"}\n' "$(cat "$FIXTURE/workspace")"
@@ -41,14 +50,27 @@ esac
             r#"#!/bin/sh
 case "$1" in
   --records)
-    printf '%s\t%s\t%s\n' 'SUPER ALT + 9 → example' lua 'hl.dsp.focus({ workspace = "3" })'
-    printf '%s\t%s\t%s\n' 'SUPER + 3 → fixture-private-label' exec 'fixture-command'
+    if [ -f "$FIXTURE/slot-mode" ]; then
+      for slot in 1 2 3 4 5 6 7 8 9 10; do
+        printf '%s\t%s\t%s\n' "SUPER + $((slot % 10)) → fixture label" lua "o.workspaces.focus($slot)"
+      done
+    else
+      printf '%s\t%s\t%s\n' 'SUPER ALT + 9 → example' lua 'hl.dsp.focus({ workspace = "3" })'
+      printf '%s\t%s\t%s\n' 'SUPER + 3 → fixture-private-label' exec 'fixture-command'
+    fi
     ;;
   --dispatch)
-    [ "$#" -eq 3 ] && [ "$2" = lua ] && [ "$3" = 'hl.dsp.focus({ workspace = "3" })' ] || exit 3
+    [ "$#" -eq 3 ] && [ "$2" = lua ] || exit 3
+    if [ -f "$FIXTURE/slot-mode" ]; then
+      [ "$3" = 'o.workspaces.focus(3)' ] || exit 3
+      target=13
+    else
+      [ "$3" = 'hl.dsp.focus({ workspace = "3" })' ] || exit 3
+      target=3
+    fi
     printf '%s\n' "$3" >> "$FIXTURE/dispatches"
     if [ ! -f "$FIXTURE/no-change" ]; then
-      printf '3\n' > "$FIXTURE/workspace"
+      printf '%s\n' "$target" > "$FIXTURE/workspace"
     fi
     printf 'ok\n'
     ;;
@@ -83,6 +105,7 @@ esac
             .env("WAYLAND_DISPLAY", "fixture")
             .env("HYPRLAND_INSTANCE_SIGNATURE", "fixture")
             .env("FIXTURE", &self.root)
+            .env("XDG_STATE_HOME", self.path("state"))
             .output()
             .unwrap()
     }
@@ -143,4 +166,71 @@ fn fake_helper_does_not_retry_unverified_dispatch() {
     assert!(!output.status.success());
     assert_eq!(fixture.dispatches().lines().count(), 1);
     assert!(String::from_utf8(output.stderr).unwrap().contains("no retry"));
+}
+
+fn slot_fixture() -> Fixture {
+    let fixture = Fixture::new();
+    fixture.write("slot-mode", "");
+    fixture.write("workspace", "11\n");
+    fixture.write("monitor", "DP-1\n");
+    fixture.write(
+        "state/omarchy/monitors/workspaces",
+        "0\teDP-1\tfixture-private-display\n1\tDP-1\tfixture-private-serial\n",
+    );
+    fixture
+}
+
+#[test]
+fn native_slots_use_exact_wrapper_and_focused_monitor_block() {
+    let fixture = slot_fixture();
+    let discovery = fixture.run(&["doctor"]);
+    assert!(discovery.status.success(), "{discovery:?}");
+    assert!(stdout(&discovery).contains("Supported workspace targets: 10"));
+    assert!(!stdout(&discovery).contains("fixture-private"));
+
+    let bindings = fixture.run(&["bindings"]);
+    assert!(bindings.status.success());
+    assert!(stdout(&bindings).contains("Workspace slot 10: SUPER + 0"));
+
+    let plan = fixture.run(&["plan", "workspace", "3"]);
+    assert!(plan.status.success(), "{plan:?}");
+    assert!(stdout(&plan).contains("Expected Hyprland workspace ID: 13"));
+    assert_eq!(fixture.dispatches(), "");
+
+    let applied = fixture.run(&["apply", "workspace", "3"]);
+    assert!(applied.status.success(), "{applied:?}");
+    assert!(stdout(&applied).contains("Verified active workspace: 13"));
+    assert_eq!(fixture.dispatches(), "o.workspaces.focus(3)\n");
+
+    let no_op = fixture.run(&["apply", "workspace", "3"]);
+    assert!(no_op.status.success(), "{no_op:?}");
+    assert!(stdout(&no_op).contains("Already on workspace 13"));
+    assert_eq!(fixture.dispatches().lines().count(), 1);
+}
+
+#[test]
+fn native_slot_never_reclaims_another_monitor_or_guesses_unknown_mapping() {
+    let fixture = slot_fixture();
+    fixture.write("workspaces", r#"[{"id":13,"monitor":"eDP-1"}]"#);
+    let output = fixture.run(&["apply", "workspace", "3"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stderr).unwrap().contains("implicit move"));
+    assert_eq!(fixture.dispatches(), "");
+
+    fs::remove_file(fixture.path("workspaces")).unwrap();
+    fs::remove_file(fixture.path("state/omarchy/monitors/workspaces")).unwrap();
+    let output = fixture.run(&["plan", "workspace", "3"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stderr).unwrap().contains("block unavailable"));
+    assert_eq!(fixture.dispatches(), "");
+}
+
+#[test]
+fn native_slot_does_not_retry_when_absolute_postcondition_fails() {
+    let fixture = slot_fixture();
+    fixture.write("no-change", "");
+    let output = fixture.run(&["apply", "workspace", "3"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stderr).unwrap().contains("no retry"));
+    assert_eq!(fixture.dispatches(), "o.workspaces.focus(3)\n");
 }

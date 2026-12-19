@@ -35,7 +35,7 @@ After review, run in your existing Hyprland session:
 ./target/release/omasky plan workspace 3
 ```
 
-Discovery and plan do not dispatch a desktop action. The installed Omarchy helper may use its own local binding cache and inspect the user's configured Lua; OmaSky does not modify configuration or store binding metadata. Only recognized numeric workspace-focus actions are listed; other records are counted but not executed or printed.
+Discovery and plan do not dispatch a desktop action. The installed Omarchy helper may use its own local binding cache and inspect the user's configured Lua; OmaSky does not modify configuration or store binding metadata. Only recognized numeric workspace-focus actions are listed; other records are counted but not executed or printed. Current Omarchy bindings use slots 1–10 on the focused monitor: slot 3 might mean Hyprland workspace 3 or 13, depending on its persisted block. The planner reports the expected absolute ID and refuses missing/inconsistent mappings, competing absolute/relative bindings, guest workspaces and targets on another monitor. The monitor-block file is only read; display identities are not printed.
 
 The separately named `apply workspace ID` command is an explicit single-action mutation, not a dry run. Do not run it on a personal desktop until the code is reviewed and the real-session test is authorized; choose a disposable workspace. It is not a general shortcut or shell runner. If the target is unsupported or state changes, it fails closed. Unverified outcomes are never retried automatically.
 
