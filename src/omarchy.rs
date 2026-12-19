@@ -1,10 +1,13 @@
+use crate::lifecycle::Execution;
 use crate::runtime::{
     ActiveWindow, Backend, BindingCatalog, Direction, EmptyWorkspace, FocusTarget, MoveBackend,
     MoveSnapshot, Result, Snapshot, WindowBackend, WindowSnapshot, WorkspaceId, WorkspaceSlot,
 };
+use crate::supervisor::{Helper, collect};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 // The Omarchy state file has one TSV row per known monitor: block, current
 // connector (empty for disconnected monitors), and physical identity.
@@ -62,17 +65,30 @@ fn focused_block(monitor: &str) -> Option<u32> {
 
 /// Only fixed helper commands are launched; no shell is involved.
 /// All calls have a wall-clock bound supplied by GNU coreutils timeout.
-pub struct Omarchy;
+pub struct Omarchy<'a> {
+    execution: Option<&'a Execution>,
+}
 
-impl Omarchy {
+impl<'a> Omarchy<'a> {
     pub fn connect() -> Result<Self> {
         if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|value| value.is_empty())
-            || std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")
-                .is_none_or(|value| value.is_empty())
+            || std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none_or(|value| value.is_empty())
         {
             return Err("a live Hyprland Wayland session is required");
         }
-        Ok(Self)
+        Ok(Self { execution: None })
+    }
+
+    pub fn for_execution(execution: &'a Execution) -> Result<Self> {
+        let mut backend = Self::connect()?;
+        backend.execution = Some(execution);
+        Ok(backend)
+    }
+
+    fn output(&self, command: &mut Command, commit: bool, seconds: u64) -> Result<Output> {
+        let helper = Helper::spawn(command, self.execution, commit)?;
+        let (output, _) = collect(helper, None, self.execution, Duration::from_secs(seconds))?;
+        Ok(output)
     }
 
     fn bounded(seconds: &str, program: &str) -> Command {
@@ -133,25 +149,27 @@ impl Omarchy {
 
     /// Filter only required fields via jq. Never output or store window titles,
     /// process metadata, compositor logs or full JSON.
-    fn query(query: &str, filter: &str) -> Result<String> {
-        let mut compositor = Self::bounded("5s", "hyprctl")
-            .args(["-j", query])
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|error| {
-                if error.kind() == std::io::ErrorKind::NotFound {
-                    "GNU timeout helper unavailable"
-                } else {
-                    "cannot start bounded hyprctl query"
-                }
-            })?;
-        let stream = compositor.stdout.take().ok_or("query pipe unavailable")?;
-        let filtered = Self::bounded("6s", "jq")
-            .args(["-er", filter])
-            .stdin(Stdio::from(stream))
-            .output();
-        let status = compositor.wait().map_err(|_| "hyprctl query wait failed")?;
-        let output = filtered.map_err(|_| "cannot start bounded jq query")?;
+    fn query(&self, query: &str, filter: &str) -> Result<String> {
+        let mut compositor = Helper::spawn(
+            Self::bounded("5s", "hyprctl").args(["-j", query]),
+            self.execution,
+            false,
+        )?;
+        let stream = compositor.stdout()?;
+        let filtered = Helper::spawn(
+            Self::bounded("6s", "jq")
+                .args(["-er", filter])
+                .stdin(Stdio::from(stream)),
+            self.execution,
+            false,
+        )?;
+        let (output, status) = collect(
+            filtered,
+            Some(compositor),
+            self.execution,
+            Duration::from_secs(8),
+        )?;
+        let status = status.ok_or("hyprctl query wait failed")?;
         // A missing jq may cause the upstream pipe to close prematurely.
         // Classify its launcher failure before interpreting hyprctl's status.
         match output.status.code() {
@@ -182,31 +200,35 @@ impl Omarchy {
         Ok(result.to_owned())
     }
     // Called exclusively with a reconstructed typed focus expression.
-    fn dispatch_expression(expression: &str) -> Result<()> {
-        let output = Self::bounded("5s", "omarchy-menu-keybindings")
-            .args(["--dispatch", "lua", expression])
-            .output()
-            .map_err(|_| "cannot start bounded native dispatch")?;
+    fn dispatch_expression(&self, expression: &str) -> Result<()> {
+        let output = self.output(
+            Self::bounded("5s", "omarchy-menu-keybindings").args(["--dispatch", "lua", expression]),
+            true,
+            7,
+        )?;
         let result = Self::checked(output, "native dispatch failed; outcome unverified")?;
         if result.trim() != "ok" {
             return Err("native dispatch did not acknowledge success; outcome unverified");
         }
-        Ok(())
+        self.execution
+            .ok_or("execution controller unavailable")?
+            .verifying()
     }
 }
 
-impl Backend for Omarchy {
+impl Backend for Omarchy<'_> {
     fn bindings(&self) -> Result<BindingCatalog> {
-        let output = Self::bounded("15s", "omarchy-menu-keybindings")
-            .arg("--records")
-            .output()
-            .map_err(|_| "cannot start bounded Omarchy binding discovery")?;
+        let output = self.output(
+            Self::bounded("15s", "omarchy-menu-keybindings").arg("--records"),
+            false,
+            17,
+        )?;
         let records = Self::checked(output, "Omarchy binding discovery failed or timed out")?;
         BindingCatalog::parse(&records)
     }
 
     fn snapshot(&self) -> Result<Snapshot> {
-        let active = Self::query(
+        let active = self.query(
             "activeworkspace",
             r#"if type == "object" and (.id | type == "number") and (.monitor | type == "string") then [.id, .monitor] | @tsv else error("workspace") end"#,
         )?;
@@ -216,7 +238,7 @@ impl Backend for Omarchy {
             return Err("invalid active monitor");
         }
         let monitor_block = focused_block(monitor);
-        let window = Self::query(
+        let window = self.query(
             "activewindow",
             r#"if type != "object" then error("window") elif length == 0 then "none" elif (.address | type == "string") and (.workspace.id | type == "number") then [.address, .workspace.id] | @tsv else error("window") end"#,
         )?;
@@ -241,7 +263,7 @@ impl Backend for Omarchy {
               elif length == 1 and (.[0] | type == "string") then "present\t" + .[0]
               else error("workspace owner") end end"#
         );
-        let result = Self::query("workspaces", &filter)?;
+        let result = self.query("workspaces", &filter)?;
         if result == "absent" {
             return Ok(false);
         }
@@ -252,7 +274,7 @@ impl Backend for Omarchy {
     }
 
     fn dispatch_focus(&self, target: FocusTarget) -> Result<()> {
-        Self::dispatch_expression(&target.expression())
+        self.dispatch_expression(&target.expression())
     }
 }
 
@@ -317,11 +339,11 @@ struct TiledRows {
     clients: String,
 }
 
-impl Omarchy {
+impl<'a> Omarchy<'a> {
     fn tiled_rows(&self, count: usize) -> Result<TiledRows> {
         let workspace_count_error = if count == 1 { 28 } else { 20 };
         let client_count_error = if count == 1 { 29 } else { 25 };
-        let workspace_context = Self::query(
+        let workspace_context = self.query(
             "activeworkspace",
             &format!(
                 r#"
@@ -354,7 +376,7 @@ impl Omarchy {
         }
 
         // Refuse special-workspace overlays and inconsistent monitor ownership.
-        let monitor_row = Self::query(
+        let monitor_row = self.query(
             "monitors",
             &format!("{FOCUSED_MONITOR} focused_monitor_row"),
         )?;
@@ -369,7 +391,7 @@ impl Omarchy {
         // client on an inactive regular workspace. Active workspace ownership
         // was confirmed above; pinned clients and visible special/unknown
         // workspace clients on this monitor still participate in the check.
-        let clients = Self::query(
+        let clients = self.query(
             "clients",
             &format!(
                 r#"{TILED_WINDOW}
@@ -384,7 +406,7 @@ impl Omarchy {
         "#
             ),
         )?;
-        let active = Self::query(
+        let active = self.query(
             "activewindow",
             &format!(
                 r#"{TILED_WINDOW} {prefix}
@@ -403,7 +425,7 @@ impl Omarchy {
     }
 }
 
-impl WindowBackend for Omarchy {
+impl WindowBackend for Omarchy<'_> {
     fn window_snapshot(&self) -> Result<WindowSnapshot> {
         let rows = self.tiled_rows(2)?;
         WindowSnapshot::parse(
@@ -417,22 +439,20 @@ impl WindowBackend for Omarchy {
     }
 
     fn dispatch_window(&self, direction: Direction) -> Result<()> {
-        Self::dispatch_expression(direction.expression())
+        self.dispatch_expression(direction.expression())
     }
 }
 
-impl MoveBackend for Omarchy {
+impl MoveBackend for Omarchy<'_> {
     fn move_snapshot(&self) -> Result<MoveSnapshot> {
         // The stock helper semantics were inspected against these releases.
         // A matching binding alone cannot establish compatibility on a new release.
-        let version = Self::bounded("5s", "omarchy-version")
-            .output()
-            .map_err(|_| "cannot start bounded Omarchy version check")?;
+        let version = self.output(&mut Self::bounded("5s", "omarchy-version"), false, 7)?;
         let version = Self::checked(version, "Omarchy version check failed or unavailable")?;
         if version.trim() != "4.6.1-1" {
             return Err("unsupported Omarchy version for window movement");
         }
-        let version = Self::query(
+        let version = self.query(
             "version",
             r#"
             if type == "object" and .version == "0.57.2"
@@ -465,7 +485,7 @@ impl MoveBackend for Omarchy {
     ) -> Result<EmptyWorkspace> {
         // An existing destination must be regular, empty, and on the same
         // monitor. The native helper otherwise may reclaim it from elsewhere.
-        let row = Self::query(
+        let row = self.query(
             "workspaces",
             &format!(
                 r#"
@@ -509,7 +529,7 @@ impl MoveBackend for Omarchy {
         };
         // Workspace counters alone are insufficient, including when the
         // destination is reported absent. Check every client's membership.
-        let clients = Self::query(
+        let clients = self.query(
             "clients",
             &format!(
                 r#"
@@ -526,7 +546,7 @@ impl MoveBackend for Omarchy {
         }
         // Cross-check all active workspaces and the focused monitor again
         // after the destination queries. Do not reclaim a visible workspace.
-        let focus = Self::query(
+        let focus = self.query(
             "monitors",
             &format!(
                 r#"
@@ -545,7 +565,7 @@ impl MoveBackend for Omarchy {
     }
 
     fn dispatch_move(&self, slot: WorkspaceSlot) -> Result<()> {
-        Self::dispatch_expression(&slot.move_expression())
+        self.dispatch_expression(&slot.move_expression())
     }
 }
 
