@@ -19,6 +19,11 @@ one native workspace focus change; review the source before real-session use.
 
 fn print_state(state: &Snapshot) {
     println!("Active workspace: {}", state.workspace);
+    println!("Active monitor: {}", state.monitor);
+    match state.monitor_block {
+        Some(block) => println!("Omarchy monitor block: {block}"),
+        None => println!("Omarchy monitor block: unavailable"),
+    }
     match &state.window {
         Some(window) => println!("Active window: present (workspace {})", window.workspace),
         None => println!("Active window: none"),
@@ -50,7 +55,7 @@ fn run(args: &[String]) -> Result<()> {
             println!("Binding records: {}", catalog.record_count());
             for (target, chords) in catalog.supported() {
                 for chord in chords {
-                    println!("Workspace {target}: {chord}");
+                    println!("{target}: {chord}");
                 }
             }
             if catalog.supported().is_empty() {
@@ -61,7 +66,8 @@ fn run(args: &[String]) -> Result<()> {
             let id: WorkspaceId = target.parse()?;
             let proposed = plan(&Omarchy::connect()?, id)?;
             print_state(&proposed.before);
-            println!("Plan: focus workspace {}", proposed.target);
+            println!("Plan: focus {}", proposed.target);
+            println!("Expected Hyprland workspace ID: {}", proposed.expected_workspace);
             for chord in proposed.chords {
                 println!("Matching binding: {chord}");
             }
@@ -70,8 +76,8 @@ fn run(args: &[String]) -> Result<()> {
         [command, action, target] if command == "apply" && action == "workspace" => {
             let id: WorkspaceId = target.parse()?;
             match apply(&Omarchy::connect()?, id)? {
-                Outcome::AlreadyFocused => println!("Already on workspace {id}; no action sent."),
-                Outcome::Verified => println!("Verified active workspace: {id}"),
+                Outcome::AlreadyFocused(actual) => println!("Already on workspace {actual}; no action sent."),
+                Outcome::Verified(actual) => println!("Verified active workspace: {actual}"),
             }
         }
         _ => return Err("unsupported command; see --help"),

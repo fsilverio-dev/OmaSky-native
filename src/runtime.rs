@@ -34,22 +34,76 @@ pub fn focus_expression(target: WorkspaceId) -> String {
     format!("hl.dsp.focus({{ workspace = \"{target}\" }})")
 }
 
-fn declared_focus(dispatcher: &str, argument: &str) -> Option<WorkspaceId> {
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct WorkspaceSlot(WorkspaceId);
+
+impl FromStr for WorkspaceSlot {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let id: WorkspaceId = text.parse()?;
+        if id.0 > 10 {
+            return Err("Omarchy workspace slot must be in 1..=10");
+        }
+        Ok(Self(id))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum FocusTarget {
+    Absolute(WorkspaceId),
+    Slot(WorkspaceSlot),
+}
+
+impl FocusTarget {
+    pub fn expression(self) -> String {
+        match self {
+            Self::Absolute(id) => focus_expression(id),
+            Self::Slot(slot) => format!("o.workspaces.focus({})", slot.0),
+        }
+    }
+
+    fn number(self) -> WorkspaceId {
+        match self {
+            Self::Absolute(id) => id,
+            Self::Slot(slot) => slot.0,
+        }
+    }
+}
+
+impl fmt::Display for FocusTarget {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Absolute(id) => write!(formatter, "Workspace {id}"),
+            Self::Slot(slot) => write!(formatter, "Workspace slot {}", slot.0),
+        }
+    }
+}
+
+fn declared_focus(dispatcher: &str, argument: &str) -> Option<FocusTarget> {
     if dispatcher != "lua" {
         return None;
     }
-    let id = argument
-        .strip_prefix("hl.dsp.focus({ workspace = \"")?
-        .strip_suffix("\" })")?
-        .parse()
-        .ok()?;
-    (focus_expression(id) == argument).then_some(id)
+    let target = if let Some(slot) = argument
+        .strip_prefix("o.workspaces.focus(")
+        .and_then(|text| text.strip_suffix(')'))
+    {
+        FocusTarget::Slot(slot.parse().ok()?)
+    } else {
+        let id = argument
+            .strip_prefix("hl.dsp.focus({ workspace = \"")?
+            .strip_suffix("\" })")?
+            .parse()
+            .ok()?;
+        FocusTarget::Absolute(id)
+    };
+    (target.expression() == argument).then_some(target)
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct BindingCatalog {
     record_count: usize,
-    focus: BTreeMap<WorkspaceId, BTreeSet<String>>,
+    focus: BTreeMap<FocusTarget, BTreeSet<String>>,
 }
 
 impl BindingCatalog {
@@ -78,7 +132,7 @@ impl BindingCatalog {
         if record_count == 0 {
             return Err("no Omarchy binding records found");
         }
-        let mut focus: BTreeMap<WorkspaceId, BTreeSet<String>> = BTreeMap::new();
+        let mut focus: BTreeMap<FocusTarget, BTreeSet<String>> = BTreeMap::new();
         for (chord, target) in entries {
             if let Some(target) = target {
                 if !ambiguous.contains(&chord) {
@@ -96,7 +150,7 @@ impl BindingCatalog {
         self.record_count
     }
 
-    pub fn supported(&self) -> &BTreeMap<WorkspaceId, BTreeSet<String>> {
+    pub fn supported(&self) -> &BTreeMap<FocusTarget, BTreeSet<String>> {
         &self.focus
     }
 }
@@ -132,39 +186,75 @@ impl ActiveWindow {
 pub struct Snapshot {
     pub workspace: WorkspaceId,
     pub window: Option<ActiveWindow>,
+    // Connector and persistent Omarchy block, not the physical display identity.
+    pub monitor: String,
+    pub monitor_block: Option<u32>,
 }
 
 pub trait Backend {
     fn bindings(&self) -> Result<BindingCatalog>;
     fn snapshot(&self) -> Result<Snapshot>;
-    fn dispatch_focus(&self, target: WorkspaceId) -> Result<()>;
+    // Returns true for an existing local target, false for an absent target;
+    // rejects a target on another monitor (the native helper could reclaim it).
+    fn slot_target_exists_locally(&self, target: WorkspaceId, monitor: &str) -> Result<bool>;
+    fn dispatch_focus(&self, target: FocusTarget) -> Result<()>;
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct Plan {
     pub before: Snapshot,
-    pub target: WorkspaceId,
+    pub target: FocusTarget,
+    pub expected_workspace: WorkspaceId,
     pub chords: BTreeSet<String>,
+    slot_target_exists: Option<bool>,
 }
 
-pub fn plan(backend: &impl Backend, target: WorkspaceId) -> Result<Plan> {
+pub fn plan(backend: &impl Backend, requested: WorkspaceId) -> Result<Plan> {
     let catalog = backend.bindings()?;
-    let chords = catalog
+    let mut candidates = catalog
         .supported()
-        .get(&target)
-        .ok_or("no unambiguous supported native focus binding for this workspace")?
-        .clone();
+        .iter()
+        .filter(|(target, _)| target.number() == requested);
+    let (&target, chords) = candidates
+        .next()
+        .ok_or("no unambiguous supported native focus binding for this workspace")?;
+    if candidates.next().is_some() {
+        return Err("absolute and monitor-relative bindings conflict for this workspace");
+    }
+    let before = backend.snapshot()?;
+    let (expected_workspace, slot_target_exists) = match target {
+        FocusTarget::Absolute(id) => (id, None),
+        FocusTarget::Slot(slot) => {
+            let block = before
+                .monitor_block
+                .ok_or("focused monitor workspace block unavailable")?;
+            // Refuse guest workspaces and inconsistent/stale block mappings.
+            if (before.workspace.0 - 1) / 10 != block {
+                return Err("active workspace is outside its monitor block");
+            }
+            let id = block
+                .checked_mul(10)
+                .and_then(|base| base.checked_add((slot.0).0))
+                .filter(|id| *id <= i32::MAX as u32)
+                .map(WorkspaceId)
+                .ok_or("invalid monitor workspace block")?;
+            let exists = backend.slot_target_exists_locally(id, &before.monitor)?;
+            (id, Some(exists))
+        }
+    };
     Ok(Plan {
-        before: backend.snapshot()?,
+        before,
         target,
-        chords,
+        expected_workspace,
+        chords: chords.clone(),
+        slot_target_exists,
     })
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Outcome {
-    AlreadyFocused,
-    Verified,
+    AlreadyFocused(WorkspaceId),
+    Verified(WorkspaceId),
 }
 
 /// A single explicit user-requested action. No retries, batch, input
@@ -172,16 +262,25 @@ pub enum Outcome {
 /// atomic; full interruption and lifecycle controls belong to later milestones.
 pub fn apply(backend: &impl Backend, target: WorkspaceId) -> Result<Outcome> {
     let proposed = plan(backend, target)?;
-    if proposed.before.workspace == target {
-        return Ok(Outcome::AlreadyFocused);
+    let expected = proposed.expected_workspace;
+    if proposed.before.workspace == expected {
+        return Ok(Outcome::AlreadyFocused(expected));
     }
     let current = plan(backend, target)?;
     if proposed != current {
         return Err("desktop state or binding changed; action cancelled");
     }
-    backend.dispatch_focus(target)?;
-    if backend.snapshot()?.workspace == target {
-        Ok(Outcome::Verified)
+    backend.dispatch_focus(current.target)?;
+    let after = backend.snapshot()?;
+    let monitor_verified = match current.target {
+        FocusTarget::Absolute(_) => true,
+        FocusTarget::Slot(_) => {
+            after.monitor == current.before.monitor
+                && after.monitor_block == current.before.monitor_block
+        }
+    };
+    if after.workspace == expected && monitor_verified {
+        Ok(Outcome::Verified(expected))
     } else {
         Err("workspace change could not be verified; no retry was attempted")
     }
@@ -209,6 +308,8 @@ mod tests {
         Snapshot {
             workspace: id(workspace),
             window: ActiveWindow::parse(&format!("{address}\t{workspace}")).unwrap(),
+            monitor: "eDP-1".to_owned(),
+            monitor_block: None,
         }
     }
 
@@ -216,7 +317,7 @@ mod tests {
         catalogs: RefCell<VecDeque<String>>,
         states: RefCell<VecDeque<Snapshot>>,
         calls: Cell<usize>,
-        dispatched: Cell<Option<WorkspaceId>>,
+        dispatched: Cell<Option<FocusTarget>>,
         fail_dispatch: bool,
     }
 
@@ -249,7 +350,11 @@ mod tests {
                 .ok_or("missing fixture snapshot")
         }
 
-        fn dispatch_focus(&self, target: WorkspaceId) -> Result<()> {
+        fn slot_target_exists_locally(&self, _target: WorkspaceId, _monitor: &str) -> Result<bool> {
+            Ok(true)
+        }
+
+        fn dispatch_focus(&self, target: FocusTarget) -> Result<()> {
             self.calls.set(self.calls.get() + 1);
             self.dispatched.set(Some(target));
             if self.fail_dispatch {
@@ -276,7 +381,7 @@ mod tests {
         let catalog = BindingCatalog::parse(&records).unwrap();
         assert_eq!(catalog.record_count(), 3);
         assert_eq!(
-            catalog.supported()[&id("3")],
+            catalog.supported()[&FocusTarget::Absolute(id("3"))],
             BTreeSet::from(["SUPER ALT + 9".to_owned()])
         );
     }
@@ -295,7 +400,10 @@ mod tests {
         let records = focus_row("SUPER + 3", "3")
             + &focus_row("SUPER + 3", "3")
             + &focus_row("SUPER ALT + 3", "3");
-        assert_eq!(BindingCatalog::parse(&records).unwrap().supported()[&id("3")].len(), 2);
+        assert_eq!(
+            BindingCatalog::parse(&records).unwrap().supported()[&FocusTarget::Absolute(id("3"))].len(),
+            2
+        );
     }
 
     #[test]
@@ -312,7 +420,10 @@ mod tests {
             vec![focus_row("SUPER ALT + 9", "3")],
             vec![snapshot("1", "0x11")],
         );
-        assert_eq!(plan(&fake, id("3")).unwrap().target, id("3"));
+        assert_eq!(
+            plan(&fake, id("3")).unwrap().target,
+            FocusTarget::Absolute(id("3"))
+        );
         assert_eq!(fake.calls.get(), 0);
     }
 
@@ -323,7 +434,7 @@ mod tests {
         assert_eq!(fake.calls.get(), 0);
 
         let fake = Fake::new(vec![focus_row("SUPER + 3", "3")], vec![snapshot("3", "0x33")]);
-        assert_eq!(apply(&fake, id("3")), Ok(Outcome::AlreadyFocused));
+        assert_eq!(apply(&fake, id("3")), Ok(Outcome::AlreadyFocused(id("3"))));
         assert_eq!(fake.calls.get(), 0);
     }
 
@@ -353,8 +464,8 @@ mod tests {
             vec![records.clone(), records.clone()],
             vec![before.clone(), before.clone(), snapshot("3", "0x33")],
         );
-        assert_eq!(apply(&fake, id("3")), Ok(Outcome::Verified));
-        assert_eq!(fake.dispatched.get(), Some(id("3")));
+        assert_eq!(apply(&fake, id("3")), Ok(Outcome::Verified(id("3"))));
+        assert_eq!(fake.dispatched.get(), Some(FocusTarget::Absolute(id("3"))));
         assert_eq!(fake.calls.get(), 1);
 
         let fake = Fake::new(
@@ -366,6 +477,83 @@ mod tests {
 
         let mut fake = Fake::new(vec![records.clone(), records], vec![before.clone(), before]);
         fake.fail_dispatch = true;
+        assert!(apply(&fake, id("3")).is_err());
+        assert_eq!(fake.calls.get(), 1);
+    }
+
+    fn slot_snapshot(workspace: &str, block: Option<u32>) -> Snapshot {
+        let mut state = snapshot(workspace, "0x11");
+        state.monitor = "DP-1".to_owned();
+        state.monitor_block = block;
+        state
+    }
+
+    #[test]
+    fn recognizes_only_canonical_omarchy_slots() {
+        let mut records = row("SUPER + 0", "lua", "o.workspaces.focus(10)")
+            + &row("SUPER ALT + 3", "lua", "o.workspaces.focus(3)");
+        for (n, bad) in ["0", "11", "03", "3, \"DP-1\"", "3); other("].iter().enumerate() {
+            records += &row(&format!("SUPER + {n}"), "lua", &format!("o.workspaces.focus({bad})"));
+        }
+        let catalog = BindingCatalog::parse(&records).unwrap();
+        // The conflicting SUPER + 0 is not authority for either action.
+        assert_eq!(catalog.supported().len(), 1);
+        assert_eq!(
+            catalog.supported()[&FocusTarget::Slot("3".parse().unwrap())],
+            BTreeSet::from(["SUPER ALT + 3".to_owned()])
+        );
+        let tenth =
+            BindingCatalog::parse(&row("SUPER + 0", "lua", "o.workspaces.focus(10)")).unwrap();
+        assert!(tenth.supported().contains_key(&FocusTarget::Slot("10".parse().unwrap())));
+    }
+
+    #[test]
+    fn resolves_monitor_relative_targets_and_verifies_absolute_workspace() {
+        let records = row("SUPER + 3", "lua", "o.workspaces.focus(3)");
+        let before = slot_snapshot("11", Some(1));
+        let fake = Fake::new(
+            vec![records.clone(), records.clone(), records.clone()],
+            vec![before.clone(), before.clone(), before.clone(), slot_snapshot("13", Some(1))],
+        );
+        let proposed = plan(&fake, id("3")).unwrap();
+        assert_eq!(proposed.expected_workspace, id("13"));
+        assert_eq!(fake.calls.get(), 0);
+        assert_eq!(apply(&fake, id("3")), Ok(Outcome::Verified(id("13"))));
+        assert_eq!(
+            fake.dispatched.get(),
+            Some(FocusTarget::Slot("3".parse().unwrap()))
+        );
+        assert_eq!(fake.calls.get(), 1);
+    }
+
+    #[test]
+    fn refuses_missing_or_inconsistent_mapping_and_mixed_semantics() {
+        let records = row("SUPER + 3", "lua", "o.workspaces.focus(3)");
+        for state in [slot_snapshot("11", None), slot_snapshot("11", Some(0))] {
+            let fake = Fake::new(vec![records.clone()], vec![state]);
+            assert!(apply(&fake, id("3")).is_err());
+            assert_eq!(fake.calls.get(), 0);
+        }
+        let fake = Fake::new(
+            vec![records + &focus_row("SUPER ALT + 3", "3")],
+            vec![],
+        );
+        assert!(apply(&fake, id("3")).is_err());
+        assert_eq!(fake.calls.get(), 0);
+    }
+
+    #[test]
+    fn slot_mapping_change_cancels_and_wrong_monitor_cannot_verify() {
+        let records = row("SUPER + 3", "lua", "o.workspaces.focus(3)");
+        let before = slot_snapshot("11", Some(1));
+        let mut changed = before.clone();
+        changed.monitor = "DP-2".to_owned();
+        let fake = Fake::new(vec![records.clone(), records.clone()], vec![before.clone(), changed]);
+        assert!(apply(&fake, id("3")).is_err());
+        assert_eq!(fake.calls.get(), 0);
+        let mut wrong = slot_snapshot("13", Some(1));
+        wrong.monitor = "DP-2".to_owned();
+        let fake = Fake::new(vec![records.clone(), records], vec![before.clone(), before, wrong]);
         assert!(apply(&fake, id("3")).is_err());
         assert_eq!(fake.calls.get(), 1);
     }

@@ -1,7 +1,63 @@
 use crate::runtime::{
-    ActiveWindow, Backend, BindingCatalog, Result, Snapshot, WorkspaceId, focus_expression,
+    ActiveWindow, Backend, BindingCatalog, FocusTarget, Result, Snapshot, WorkspaceId,
 };
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+
+// The Omarchy state file has one TSV row per known monitor: block, current
+// connector (empty for disconnected monitors), and physical identity.
+// Never emit the identity. Reject duplicate assignments and malformed rows.
+fn monitor_block(records: &str, focused: &str) -> Option<u32> {
+    let mut blocks = BTreeSet::new();
+    let mut connectors = BTreeSet::new();
+    let mut selected = None;
+    for line in records.lines() {
+        let mut row = line.splitn(3, '\t');
+        let number = row.next()?;
+        let connector = row.next()?;
+        let identity = row.next()?;
+        let block = number.parse::<u32>().ok()?;
+        if block.to_string() != number
+            || block > (i32::MAX as u32 - 10) / 10
+            || identity.trim().is_empty()
+            || !blocks.insert(block)
+            || (!connector.is_empty()
+                && (!valid_monitor(connector) || !connectors.insert(connector)))
+        {
+            return None;
+        }
+        if connector == focused {
+            selected = Some(block);
+        }
+    }
+    selected
+}
+
+fn valid_monitor(monitor: &str) -> bool {
+    !monitor.is_empty()
+        && monitor.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
+fn focused_block(monitor: &str) -> Option<u32> {
+    let home = std::env::var_os("XDG_STATE_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            let home = std::env::var_os("HOME").filter(|path| !path.is_empty())?;
+            Some(PathBuf::from(home).join(".local/state"))
+        })?;
+    if !home.is_absolute() {
+        return None;
+    }
+    let path = home.join("omarchy/monitors/workspaces");
+    let metadata = std::fs::metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > 64 * 1024 {
+        return None;
+    }
+    let records = std::fs::read_to_string(path).ok()?;
+    monitor_block(&records, monitor)
+}
 
 /// Only fixed helper commands are launched; no shell is involved.
 /// All calls have a wall-clock bound supplied by GNU coreutils timeout.
@@ -68,11 +124,16 @@ impl Backend for Omarchy {
     }
 
     fn snapshot(&self) -> Result<Snapshot> {
-        let workspace = Self::query(
+        let active = Self::query(
             "activeworkspace",
-            r#"if type == "object" and (.id | type == "number") then .id else error("workspace") end"#,
-        )?
-        .parse()?;
+            r#"if type == "object" and (.id | type == "number") and (.monitor | type == "string") then [.id, .monitor] | @tsv else error("workspace") end"#,
+        )?;
+        let (id, monitor) = active.split_once('\t').ok_or("invalid active workspace")?;
+        let workspace = id.parse()?;
+        if !valid_monitor(monitor) {
+            return Err("invalid active monitor");
+        }
+        let monitor_block = focused_block(monitor);
         let window = Self::query(
             "activewindow",
             r#"if type != "object" then error("window") elif length == 0 then "none" elif (.address | type == "string") and (.workspace.id | type == "number") then [.address, .workspace.id] | @tsv else error("window") end"#,
@@ -81,11 +142,35 @@ impl Backend for Omarchy {
         if window.as_ref().is_some_and(|window| window.workspace != workspace) {
             return Err("active workspace and window disagree; refusing an inconsistent snapshot");
         }
-        Ok(Snapshot { workspace, window })
+        Ok(Snapshot {
+            workspace,
+            window,
+            monitor: monitor.to_owned(),
+            monitor_block,
+        })
     }
 
-    fn dispatch_focus(&self, target: WorkspaceId) -> Result<()> {
-        let expression = focus_expression(target);
+    fn slot_target_exists_locally(&self, target: WorkspaceId, monitor: &str) -> Result<bool> {
+        // Only a validated numeric ID is interpolated into this fixed jq filter.
+        let filter = format!(
+            r#"if type != "array" then error("workspaces") else
+              [ .[] | select(.id == {target}) | .monitor ] |
+              if length == 0 then "absent"
+              elif length == 1 and (.[0] | type == "string") then "present\t" + .[0]
+              else error("workspace owner") end end"#
+        );
+        let result = Self::query("workspaces", &filter)?;
+        if result == "absent" {
+            return Ok(false);
+        }
+        if result.strip_prefix("present\t") == Some(monitor) {
+            return Ok(true);
+        }
+        Err("target workspace is not on the focused monitor; refusing implicit move")
+    }
+
+    fn dispatch_focus(&self, target: FocusTarget) -> Result<()> {
+        let expression = target.expression();
         let output = Self::bounded("5s", "omarchy-menu-keybindings")
             .args(["--dispatch", "lua", &expression])
             .output()
@@ -95,5 +180,33 @@ impl Backend for Omarchy {
             return Err("native dispatch did not acknowledge success; outcome unverified");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_persistent_monitor_block_without_using_monitor_ids_or_identities() {
+        let rows = "0\teDP-1\tfixture laptop\n1\t\tfixture disconnected\n2\tDP-1\tfixture dock\n";
+        assert_eq!(monitor_block(rows, "eDP-1"), Some(0));
+        assert_eq!(monitor_block(rows, "DP-1"), Some(2));
+        assert_eq!(monitor_block(rows, "DP-2"), None);
+    }
+
+    #[test]
+    fn rejects_invalid_or_duplicate_monitor_mapping() {
+        for rows in [
+            "0\tDP-1\tfixture\n1\tDP-1\tother",
+            "0\tDP-1\tfixture\n0\tDP-2\tother",
+            "00\tDP-1\tfixture",
+            "214748365\tDP-1\tfixture",
+            "0\tDP-1",
+            "0\tDP-1\t",
+            "0\tDP-1\tfixture\nbad",
+        ] {
+            assert_eq!(monitor_block(rows, "DP-1"), None);
+        }
     }
 }
