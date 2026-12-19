@@ -47,3 +47,10 @@ Source review was performed against detached checkouts of the pinned tags. No re
 | [Prior OmaSky research fork](https://github.com/fsilverio-dev/OmaSky/tree/eebc2fc8f7299e73c76ef1f1a51810569e54c8ae), MIT | `ROADMAP.md`, `SECURITY.md`, `docs/linux.md` | Prior roadmap requires independent emergency Stop and narrow UI/runtime interfaces. Linux notes document launching a second instance with `--stop` and unavailable global Escape on Wayland; security notes explicitly distinguish stopping pending work from undoing delivered input. Preserve that distinction and defer global input monitoring. |
 
 M1C.1 takes the adaptive patterns above as design evidence, rather than adding reference code or third-party runtime dependencies. Upstream licenses and notices remain attached to their respective repositories; no upstream work is redistributed here. Automatic physical takeover and lock-state integration need separate, capability-verified design. They cannot be inferred from desktop focus revalidation or from Stop on another platform.
+
+
+## M1C.3 targeted capture reuse review
+
+The existing pinned reference checkouts were reviewed only for capture and privacy. DeskDive 7b64b1cf (`src/desktop/wayland.rs`, `TempShot`, `capture_targets`, bounded helper supervision) validates geometry and removes private temporary directories; OpenSky 2edeca4f (`app/headless/capture.js`, `guard`, `scratch`, Grim stdout; `app/headless/cli.js` pending captures) checks cancellation before launching and waits for capture cleanup. Those patterns inform the existing lease, private unnamed staging and bounded stdout design.
+
+Dive Makeup 42887364 (`internal/platform/observe/lock_state.go`, `darwin_observe.go`, `windows_observe.go`, `observer.go`, `stub_observe.go`) rejects locked/unknown screen states, checks target consistency across capture, and uses platform-specific guards. These are separate observations, not an established atomic lock-transition guarantee; Linux capture is unsupported in the pinned version. Accordingly M1C.3's live gate remains closed. No reference code was imported or run.

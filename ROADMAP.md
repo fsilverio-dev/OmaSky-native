@@ -8,7 +8,8 @@ This independent Omarchy project begins from the comparative research of the ear
 | [M1A](https://github.com/fsilverio-dev/OmaSky-native/issues/4) | Directional window navigation — accepted on Hyprland 0.57.2 |
 | [M1B](https://github.com/fsilverio-dev/OmaSky-native/issues/8) | Native window move-and-follow to empty or absent monitor-relative workspace slots; accepted on Omarchy 4.6.1-1 / Hyprland 0.57.2 |
 | [M1C.1](https://github.com/fsilverio-dev/OmaSky-native/issues/10) | Execution lifecycle, single-flight and independent Stop — maintainer accepted |
-| M1C.2+ | Focus-sensitive Universal copy/paste safeguards |
+| [M1C.2](https://github.com/fsilverio-dev/OmaSky-native/issues/12) | Focus-sensitive Universal copy/paste — blocked on native guard |
+| [M1C.3](https://github.com/fsilverio-dev/OmaSky-native/issues/14) | Monitor-to-file screenshots — synthetic implementation, live capture disabled pending review |
 | M2 | Minimal Quickshell interface and theme matching |
 | M3 | Native top bar, independent identity, reversible installation |
 | M4 | Local AI, on-demand screen interpretation and performance |
