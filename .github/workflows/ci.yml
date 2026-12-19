@@ -1,0 +1,38 @@
+name: Native CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Rust offline build and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show hosted toolchain
+        run: |
+          rustc --version
+          cargo --version
+      - name: Test with synthetic desktop data
+        run: cargo test --locked --offline
+      - name: Build native executable
+        run: cargo build --release --locked --offline
+      - name: Check offline CLI
+        run: |
+          ./target/release/omasky --version
+          ./target/release/omasky --help
+          if ./target/release/omasky apply workspace '3;bad'; then
+            exit 1
+          fi
