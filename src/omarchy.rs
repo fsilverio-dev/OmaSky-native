@@ -1,6 +1,6 @@
 use crate::runtime::{
-    ActiveWindow, Backend, BindingCatalog, Direction, FocusTarget, Result, Snapshot, WindowBackend,
-    WindowSnapshot, WorkspaceId,
+    ActiveWindow, Backend, BindingCatalog, Direction, EmptyWorkspace, FocusTarget, MoveBackend,
+    MoveSnapshot, Result, Snapshot, WindowBackend, WindowSnapshot, WorkspaceId, WorkspaceSlot,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -111,6 +111,13 @@ impl Omarchy {
                 "unsupported tiled window: check workspace and monitor membership, mapping, visibility, input, floating, pinning, fullscreen, grouping and swallowing"
             }
             Some(27) => "unsupported active window: no window focused",
+            Some(28) => "unsupported move source: window movement requires exactly one window",
+            Some(29) => {
+                "unsupported move source: expected one local tiled client and no interfering clients"
+            }
+            Some(30) => "unsupported move destination: expected an empty regular tiled workspace",
+            Some(31) => "unsupported move destination: client membership is not empty",
+            Some(32) => "unsupported move destination: workspace is active on a monitor",
             Some(3) => "invalid jq filter expression",
             Some(2) => "jq invocation or system error",
             _ => match query {
@@ -179,8 +186,8 @@ impl Omarchy {
         let output = Self::bounded("5s", "omarchy-menu-keybindings")
             .args(["--dispatch", "lua", expression])
             .output()
-            .map_err(|_| "cannot start bounded native focus dispatch")?;
-        let result = Self::checked(output, "native focus dispatch failed; outcome unverified")?;
+            .map_err(|_| "cannot start bounded native dispatch")?;
+        let result = Self::checked(output, "native dispatch failed; outcome unverified")?;
         if result.trim() != "ok" {
             return Err("native dispatch did not acknowledge success; outcome unverified");
         }
@@ -279,42 +286,8 @@ const TILED_WINDOW: &str = r#"
       else null | halt_error(26) end;
 "#;
 
-impl WindowBackend for Omarchy {
-    fn window_snapshot(&self) -> Result<WindowSnapshot> {
-        let workspace_context = Self::query(
-            "activeworkspace",
-            r#"
-            if (type == "object" and (.type | type == "string")
-              and (.id | type == "number") and (.monitor | type == "string")
-              and (.monitorID | type == "number")
-              and (.windows | type == "number" and floor == . and . >= 0)
-              and (.hasfullscreen | type == "boolean")
-              and (.tiledLayout | type == "string")) | not
-            then error("workspace")
-            elif .type != "normal" then null | halt_error(21)
-            elif .windows != 2 then null | halt_error(20)
-            elif .hasfullscreen then null | halt_error(22)
-            elif .tiledLayout != "dwindle" and .tiledLayout != "master"
-              then null | halt_error(23)
-            else [.id, .monitor, .monitorID, .tiledLayout] | @tsv end
-        "#,
-        )?;
-        let fields: Vec<_> = workspace_context.split('\t').collect();
-        let [workspace, monitor, monitor_id, layout] = fields.as_slice() else {
-            return Err("invalid active workspace context");
-        };
-        let workspace: WorkspaceId = workspace.parse()?;
-        let monitor_id: u32 = monitor_id
-            .parse()
-            .map_err(|_| "invalid focused monitor ID")?;
-        if !valid_monitor(monitor) {
-            return Err("invalid focused monitor");
-        }
-
-        // Refuse special-workspace overlays and inconsistent monitor ownership.
-        let monitor_row = Self::query(
-            "monitors",
-            r#"
+const FOCUSED_MONITOR: &str = r#"
+    def focused_monitor_row:
             if type == "array" and all(.[]; (.focused | type == "boolean")) then
               [.[] | select(.focused)] |
               if length != 1 then null | halt_error(24)
@@ -332,8 +305,58 @@ impl WindowBackend for Omarchy {
                 and (.specialWorkspace.address == "" or .specialWorkspace.address == "0x0"))
               then .[0] | [.id, .name, .activeWorkspace.id] | @tsv
               else null | halt_error(24) end
-            else error("monitors") end
-        "#,
+            else error("monitors") end;
+"#;
+
+struct TiledRows {
+    workspace: WorkspaceId,
+    monitor: String,
+    monitor_id: u32,
+    layout: String,
+    active: String,
+    clients: String,
+}
+
+impl Omarchy {
+    fn tiled_rows(&self, count: usize) -> Result<TiledRows> {
+        let workspace_count_error = if count == 1 { 28 } else { 20 };
+        let client_count_error = if count == 1 { 29 } else { 25 };
+        let workspace_context = Self::query(
+            "activeworkspace",
+            &format!(
+                r#"
+            if (type == "object" and (.type | type == "string")
+              and (.id | type == "number") and (.monitor | type == "string")
+              and (.monitorID | type == "number")
+              and (.windows | type == "number" and floor == . and . >= 0)
+              and (.hasfullscreen | type == "boolean")
+              and (.tiledLayout | type == "string")) | not
+            then error("workspace")
+            elif .type != "normal" then null | halt_error(21)
+            elif .windows != {count} then null | halt_error({workspace_count_error})
+            elif .hasfullscreen then null | halt_error(22)
+            elif .tiledLayout != "dwindle" and .tiledLayout != "master"
+              then null | halt_error(23)
+            else [.id, .monitor, .monitorID, .tiledLayout] | @tsv end
+        "#
+            ),
+        )?;
+        let fields: Vec<_> = workspace_context.split('\t').collect();
+        let [workspace, monitor, monitor_id, layout] = fields.as_slice() else {
+            return Err("invalid active workspace context");
+        };
+        let workspace: WorkspaceId = workspace.parse()?;
+        let monitor_id: u32 = monitor_id
+            .parse()
+            .map_err(|_| "invalid focused monitor ID")?;
+        if !valid_monitor(monitor) {
+            return Err("invalid focused monitor");
+        }
+
+        // Refuse special-workspace overlays and inconsistent monitor ownership.
+        let monitor_row = Self::query(
+            "monitors",
+            &format!("{FOCUSED_MONITOR} focused_monitor_row"),
         )?;
         if monitor_row != format!("{monitor_id}\t{monitor}\t{workspace}") {
             return Err("active workspace and focused monitor disagree");
@@ -355,8 +378,8 @@ impl WindowBackend for Omarchy {
             then [.[] | select(.workspace.id == $workspace
                 or (.monitor == $monitor and (.pinned
                   or (.visible and (.workspace.type != "normal" or .workspace.id <= 0)))))]
-              | if length == 2 then .[] | tiled_row($workspace; $monitor)
-                else null | halt_error(25) end
+              | if length == {count} then .[] | tiled_row($workspace; $monitor)
+                else null | halt_error({client_count_error}) end
             else error("clients") end
         "#
             ),
@@ -369,18 +392,160 @@ impl WindowBackend for Omarchy {
                 else tiled_row($workspace; $monitor) end"#
             ),
         )?;
-        WindowSnapshot::parse(
+        Ok(TiledRows {
             workspace,
-            (*monitor).to_owned(),
+            monitor: (*monitor).to_owned(),
             monitor_id,
-            (*layout).to_owned(),
-            &active,
-            &clients,
+            layout: (*layout).to_owned(),
+            active,
+            clients,
+        })
+    }
+}
+
+impl WindowBackend for Omarchy {
+    fn window_snapshot(&self) -> Result<WindowSnapshot> {
+        let rows = self.tiled_rows(2)?;
+        WindowSnapshot::parse(
+            rows.workspace,
+            rows.monitor,
+            rows.monitor_id,
+            rows.layout,
+            &rows.active,
+            &rows.clients,
         )
     }
 
     fn dispatch_window(&self, direction: Direction) -> Result<()> {
         Self::dispatch_expression(direction.expression())
+    }
+}
+
+impl MoveBackend for Omarchy {
+    fn move_snapshot(&self) -> Result<MoveSnapshot> {
+        // The stock helper semantics were inspected against these releases.
+        // A matching binding alone cannot establish compatibility on a new release.
+        let version = Self::bounded("5s", "omarchy-version")
+            .output()
+            .map_err(|_| "cannot start bounded Omarchy version check")?;
+        let version = Self::checked(version, "Omarchy version check failed or unavailable")?;
+        if version.trim() != "4.6.1-1" {
+            return Err("unsupported Omarchy version for window movement");
+        }
+        let version = Self::query(
+            "version",
+            r#"
+            if type == "object" and .version == "0.57.2"
+              and .commit == "11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947"
+              and .dirty == false then "supported" else "unsupported" end
+        "#,
+        )?;
+        if version != "supported" {
+            return Err("unsupported Hyprland version for window movement");
+        }
+        let rows = self.tiled_rows(1)?;
+        let block = focused_block(&rows.monitor);
+        MoveSnapshot::parse(
+            rows.workspace,
+            rows.monitor,
+            rows.monitor_id,
+            block,
+            rows.layout,
+            &rows.active,
+            &rows.clients,
+        )
+    }
+
+    fn empty_workspace(
+        &self,
+        target: WorkspaceId,
+        monitor: &str,
+        monitor_id: u32,
+        active: WorkspaceId,
+    ) -> Result<EmptyWorkspace> {
+        // An existing destination must be regular, empty, and on the same
+        // monitor. The native helper otherwise may reclaim it from elsewhere.
+        let row = Self::query(
+            "workspaces",
+            &format!(
+                r#"
+            if type == "array" and all(.[]; (.id | type == "number")) then
+              [.[] | select(.id == {target})] |
+              if length == 0 then "absent"
+              elif length != 1 then error("ambiguous workspace")
+              else .[0] |
+                if (.monitor | type == "string") and (.monitorID | type == "number")
+                  and (.type | type == "string") and (.windows | type == "number")
+                  and (.hasfullscreen | type == "boolean")
+                  and (.address | type == "string") and (.tiledLayout | type == "string")
+                then if .type == "normal" and .windows == 0 and .hasfullscreen == false
+                  and (.tiledLayout == "dwindle" or .tiledLayout == "master")
+                  then [.address, .id, .monitor, .monitorID, .tiledLayout] | @tsv
+                  else null | halt_error(30) end
+                else error("workspace") end
+              end
+            else error("workspaces") end
+        "#
+            ),
+        )?;
+        let destination = if row == "absent" {
+            EmptyWorkspace::Absent
+        } else {
+            let fields: Vec<_> = row.split('\t').collect();
+            let [address, id, connector, numeric_monitor, layout] = fields.as_slice() else {
+                return Err("invalid empty workspace state");
+            };
+            if *connector != monitor || numeric_monitor.parse::<u32>().ok() != Some(monitor_id) {
+                return Err("move destination is on another monitor; refusing implicit reclaim");
+            }
+            // In Hyprland 0.57.2 a regular workspace's address is its
+            // decimal ID string, unlike a window's hexadecimal address.
+            if id.parse::<WorkspaceId>()? != target || *address != *id {
+                return Err("invalid destination workspace identity");
+            }
+            EmptyWorkspace::Present {
+                layout: (*layout).to_owned(),
+            }
+        };
+        // Workspace counters alone are insufficient, including when the
+        // destination is reported absent. Check every client's membership.
+        let clients = Self::query(
+            "clients",
+            &format!(
+                r#"
+            {TILED_WINDOW}
+            if type == "array" and all(.[]; valid_membership)
+            then if any(.[]; .workspace.id == {target}) then null | halt_error(31)
+                 else "empty" end
+            else error("clients") end
+        "#
+            ),
+        )?;
+        if clients != "empty" {
+            return Err("invalid destination client state");
+        }
+        // Cross-check all active workspaces and the focused monitor again
+        // after the destination queries. Do not reclaim a visible workspace.
+        let focus = Self::query(
+            "monitors",
+            &format!(
+                r#"
+            {FOCUSED_MONITOR}
+            if type == "array" and all(.[]; (.activeWorkspace.id | type == "number")) then
+              if any(.[]; .activeWorkspace.id == {target}) then null | halt_error(32)
+              else focused_monitor_row end
+            else error("monitors") end
+        "#
+            ),
+        )?;
+        if focus != format!("{monitor_id}\t{monitor}\t{active}") {
+            return Err("focused monitor or workspace changed while checking move destination");
+        }
+        Ok(destination)
+    }
+
+    fn dispatch_move(&self, slot: WorkspaceSlot) -> Result<()> {
+        Self::dispatch_expression(&slot.move_expression())
     }
 }
 

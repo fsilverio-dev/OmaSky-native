@@ -91,13 +91,13 @@ impl Geometry {
 }
 
 #[derive(Clone, Eq, PartialEq)]
-struct TiledWindow {
-    identity: ActiveWindow,
+pub(super) struct TiledWindow {
+    pub(super) identity: ActiveWindow,
     geometry: Geometry,
 }
 
 impl TiledWindow {
-    fn parse(row: &str) -> Result<Self> {
+    pub(super) fn parse(row: &str) -> Result<Self> {
         let fields: Vec<_> = row.split('\t').collect();
         let [address, workspace, geometry @ ..] = fields.as_slice() else {
             return Err("invalid tiled window state");

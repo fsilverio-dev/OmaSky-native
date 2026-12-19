@@ -640,3 +640,440 @@ fn window_diagnostics_distinguish_missing_helpers_without_leaking_stderr() {
     );
     assert_eq!(fixture.dispatches(), "");
 }
+
+fn move_workspace(id: u32, count: u32, monitor: &str, monitor_id: u32) -> String {
+    format!(
+        r#"{{"address":"{id}","id":{id},"type":"normal","monitor":"{monitor}",
+        "monitorID":{monitor_id},"windows":{count},"hasfullscreen":false,
+        "tiledLayout":"dwindle"}}"#
+    )
+}
+
+fn move_monitor(id: u32, monitor: &str, monitor_id: u32) -> String {
+    format!(
+        r#"[{{"id":{monitor_id},"name":"{monitor}","focused":true,"disabled":false,
+        "dpmsStatus":true,"mirrorOf":"none","activeWorkspace":{{"id":{id},"type":"normal"}},
+        "specialWorkspace":{{"address":"","name":"","type":""}}}}]"#
+    )
+}
+
+fn move_client(address: &str, workspace: u32) -> String {
+    window_json(address, 0, 0).replace("\"id\":1", &format!("\"id\":{workspace}"))
+}
+
+fn move_fixture() -> Fixture {
+    let fixture = Fixture::new();
+    fixture.write(
+        "state/omarchy/monitors/workspaces",
+        "1\tfixture-monitor\tfixture-private-display\n",
+    );
+    let before = move_workspace(11, 1, "fixture-monitor", 0);
+    let after = move_workspace(13, 1, "fixture-monitor", 0);
+    for (phase, workspace, id) in [("before", before, 11), ("after", after, 13)] {
+        let window = move_client("0x11", id);
+        fixture.write(&format!("{phase}-activeworkspace"), &workspace);
+        fixture.write(&format!("{phase}-workspaces"), &format!("[{workspace}]"));
+        fixture.write(
+            &format!("{phase}-monitors"),
+            &move_monitor(id, "fixture-monitor", 0),
+        );
+        fixture.write(&format!("{phase}-activewindow"), &window);
+        fixture.write(&format!("{phase}-clients"), &format!("[{window}]"));
+    }
+    fixture.write(
+        "records",
+        concat!(
+            "ALT + F3 → fixture-private-label\tlua\to.workspaces.move_window(3)\n",
+            "ALT + F4 → fixture-private-label\tlua\to.workspaces.move_window(3, false)\n",
+        ),
+    );
+    fixture.script("omarchy-version", "#!/bin/sh\nprintf '4.6.1-1\\n'\n");
+    fixture.write(
+        "version-json",
+        r#"{"version":"0.57.2","commit":"11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947","dirty":false}"#,
+    );
+    fixture.script("hyprctl", r#"#!/bin/sh
+[ "$1" = -j ] || exit 3
+phase=before
+if [ -f "$FIXTURE/applied" ]; then
+  phase=after
+elif [ "$2" = activeworkspace ]; then
+  if [ -f "$FIXTURE/first-snapshot" ]; then
+    touch "$FIXTURE/second-snapshot"
+  else
+    touch "$FIXTURE/first-snapshot"
+  fi
+fi
+case "$2" in
+  version) cat "$FIXTURE/version-json" ;;
+  activeworkspace|monitors|clients|activewindow|workspaces)
+    if [ "$phase" = before ] && [ -f "$FIXTURE/second-snapshot" ] && [ -f "$FIXTURE/changed-$2" ]; then
+      cat "$FIXTURE/changed-$2"
+    else
+      cat "$FIXTURE/$phase-$2"
+    fi
+    ;;
+  *) exit 3 ;;
+esac
+"#);
+    fixture.script(
+        "omarchy-menu-keybindings",
+        r#"#!/bin/sh
+case "$1" in
+  --records)
+    if [ -f "$FIXTURE/records-read" ] && [ -f "$FIXTURE/change-bindings" ]; then
+      cat "$FIXTURE/change-bindings"
+    else
+      cat "$FIXTURE/records"
+    fi
+    touch "$FIXTURE/records-read"
+    ;;
+  --dispatch)
+    [ "$#" -eq 3 ] && [ "$2" = lua ] && [ "$3" = 'o.workspaces.move_window(3)' ] || exit 3
+    printf '%s\n' "$3" >> "$FIXTURE/dispatches"
+    if [ ! -f "$FIXTURE/no-change" ]; then
+      touch "$FIXTURE/applied"
+    fi
+    if [ -f "$FIXTURE/bad-ack" ]; then
+      printf 'fixture-private-error\n'
+    else
+      printf 'ok\n'
+    fi
+    ;;
+  *) exit 3 ;;
+esac
+"#,
+    );
+    fixture
+}
+
+const PLAN_MOVE: &[&str] = &["plan", "move", "window", "workspace", "3"];
+const APPLY_MOVE: &[&str] = &["apply", "move", "window", "workspace", "3"];
+
+#[test]
+fn move_discovers_only_follow_variant_and_resolves_monitor_relative_slot() {
+    let fixture = move_fixture();
+    let bindings = fixture.run(&["bindings"]);
+    assert!(bindings.status.success());
+    assert!(stdout(&bindings).contains("Move window and follow to workspace slot 3: ALT + F3"));
+    assert!(!stdout(&bindings).contains("ALT + F4"));
+    let plan = fixture.run(PLAN_MOVE);
+    assert!(plan.status.success(), "{plan:?}");
+    assert!(stdout(&plan).contains("Expected Hyprland workspace ID: 13"));
+    assert!(stdout(&plan).contains("Matching binding: ALT + F3"));
+    assert_eq!(fixture.dispatches(), "");
+    let applied = fixture.run(APPLY_MOVE);
+    assert!(applied.status.success(), "{applied:?}");
+    assert!(stdout(&applied).contains("Verified moved window active on workspace: 13"));
+    assert_eq!(fixture.dispatches(), "o.workspaces.move_window(3)\n");
+    for result in [bindings, plan, applied] {
+        for secret in ["fixture-private", "fixture-secret", "0x11"] {
+            assert!(!stdout(&result).contains(secret));
+            assert!(!String::from_utf8_lossy(&result.stderr).contains(secret));
+        }
+    }
+}
+
+#[test]
+fn move_accepts_empty_local_destination_and_empty_source_afterward() {
+    let fixture = move_fixture();
+    fixture.write(
+        "before-workspaces",
+        &format!(
+            "[{},{}]",
+            move_workspace(11, 1, "fixture-monitor", 0),
+            move_workspace(13, 0, "fixture-monitor", 0)
+        ),
+    );
+    fixture.write(
+        "after-workspaces",
+        &format!(
+            "[{},{}]",
+            move_workspace(11, 0, "fixture-monitor", 0),
+            move_workspace(13, 1, "fixture-monitor", 0)
+        ),
+    );
+    let result = fixture.run(APPLY_MOVE);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(fixture.dispatches().lines().count(), 1);
+}
+
+#[test]
+fn move_rejects_unsupported_or_changed_binding_records() {
+    let fixture = move_fixture();
+    for expression in [
+        "o.workspaces.move_window(3, false)",
+        "o.workspaces.move_window(3, true)",
+        "o.workspaces.move_window(03)",
+        "o.workspaces.move_window(11)",
+        "o.workspaces.move_window(3); other()",
+        "hl.dsp.window.move({workspace = \"13\"})",
+    ] {
+        fixture.write(
+            "records",
+            &format!("ALT + F3 → fixture\tlua\t{expression}\n"),
+        );
+        assert!(!fixture.run(APPLY_MOVE).status.success());
+        assert_eq!(fixture.dispatches(), "");
+    }
+    for conflicting in [
+        "ALT + F3 → fixture\tlua\to.workspaces.move_window(3, false)\n",
+        "ALT + F3 → fixture\tlua\to.workspaces.focus(3)\n",
+        "ALT + F3 / ALT + F4 → fixture\texec\tother\n",
+    ] {
+        fixture.write(
+            "records",
+            &format!("ALT + F3 → fixture\tlua\to.workspaces.move_window(3)\n{conflicting}"),
+        );
+        assert!(!fixture.run(APPLY_MOVE).status.success());
+        assert_eq!(fixture.dispatches(), "");
+    }
+    let fixture = move_fixture();
+    fixture.write(
+        "change-bindings",
+        "SUPER + F3 → fixture\tlua\to.workspaces.move_window(3)\n",
+    );
+    assert!(!fixture.run(APPLY_MOVE).status.success());
+    assert_eq!(fixture.dispatches(), "");
+    for slot in ["0", "11", "03", "3;bad", "3, false"] {
+        assert!(
+            !fixture
+                .run(&["apply", "move", "window", "workspace", slot])
+                .status
+                .success()
+        );
+        assert_eq!(fixture.dispatches(), "");
+    }
+    let fixture = move_fixture();
+    fixture.write(
+        "records",
+        "ALT + F1 → fixture\tlua\to.workspaces.move_window(1)\n",
+    );
+    let result = fixture.run(&["apply", "move", "window", "workspace", "1"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("same"));
+    assert_eq!(fixture.dispatches(), "");
+}
+
+#[test]
+fn move_rejects_unsafe_source_configuration_and_unknown_block() {
+    for (needle, replacement) in [
+        ("\"floating\":false", "\"floating\":true"),
+        ("\"grouped\":[]", "\"grouped\":[\"0x22\"]"),
+        ("\"fullscreen\":0", "\"fullscreen\":1"),
+        ("\"fullscreenClient\":0", "\"fullscreenClient\":2"),
+        ("\"pinned\":false", "\"pinned\":true"),
+        ("\"mapped\":true", "\"mapped\":false"),
+        ("\"visible\":true", "\"visible\":false"),
+        ("\"hidden\":false", "\"hidden\":true"),
+        ("\"acceptsInput\":true", "\"acceptsInput\":false"),
+        ("\"swallowing\":\"0x0\"", "\"swallowing\":\"0x22\""),
+        ("\"type\":\"normal\"", "\"type\":\"special\""),
+        ("\"monitor\":0", "\"monitor\":1"),
+    ] {
+        let fixture = move_fixture();
+        let client = move_client("0x11", 11).replace(needle, replacement);
+        fixture.write("before-activewindow", &client);
+        fixture.write("before-clients", &format!("[{client}]"));
+        assert!(
+            !fixture.run(APPLY_MOVE).status.success(),
+            "accepted {replacement}"
+        );
+        assert_eq!(fixture.dispatches(), "");
+    }
+    let fixture = move_fixture();
+    fixture.write(
+        "before-activeworkspace",
+        &move_workspace(11, 2, "fixture-monitor", 0),
+    );
+    assert!(!fixture.run(APPLY_MOVE).status.success());
+    fixture.write(
+        "before-activeworkspace",
+        &move_workspace(11, 1, "fixture-monitor", 0),
+    );
+    for mapping in ["", "0\tfixture-monitor\tfixture-private-display\n"] {
+        fixture.write("state/omarchy/monitors/workspaces", mapping);
+        assert!(!fixture.run(APPLY_MOVE).status.success());
+    }
+    assert_eq!(fixture.dispatches(), "");
+}
+
+#[test]
+fn move_rejects_nonempty_foreign_special_or_inconsistent_destinations() {
+    let source = move_workspace(11, 1, "fixture-monitor", 0);
+    for destination in [
+        move_workspace(13, 0, "other-monitor", 1),
+        move_workspace(13, 1, "fixture-monitor", 0),
+        move_workspace(13, 0, "fixture-monitor", 0)
+            .replace("\"type\":\"normal\"", "\"type\":\"special\""),
+        move_workspace(13, 0, "fixture-monitor", 0)
+            .replace("\"hasfullscreen\":false", "\"hasfullscreen\":true"),
+        move_workspace(13, 0, "fixture-monitor", 0).replace(
+            "\"tiledLayout\":\"dwindle\"",
+            "\"tiledLayout\":\"scrolling\"",
+        ),
+        move_workspace(13, 0, "fixture-monitor", 0)
+            .replace("\"address\":\"13\"", "\"address\":\"14\""),
+    ] {
+        let fixture = move_fixture();
+        fixture.write("before-workspaces", &format!("[{source},{destination}]"));
+        assert!(!fixture.run(APPLY_MOVE).status.success());
+        assert_eq!(fixture.dispatches(), "");
+    }
+    for workspace_record in [
+        source.clone(),
+        format!("{source},{}", move_workspace(13, 0, "fixture-monitor", 0)),
+    ] {
+        let fixture = move_fixture();
+        fixture.write("before-workspaces", &format!("[{workspace_record}]"));
+        fixture.write(
+            "before-clients",
+            &format!("[{},{}]", move_client("0x11", 11), move_client("0x22", 13)),
+        );
+        assert!(!fixture.run(APPLY_MOVE).status.success());
+        assert_eq!(fixture.dispatches(), "");
+    }
+}
+
+#[test]
+fn move_revalidates_source_and_destination_between_plans() {
+    let fixture = move_fixture();
+    let changed = move_client("0x22", 11);
+    fixture.write("changed-activewindow", &changed);
+    fixture.write("changed-clients", &format!("[{changed}]"));
+    let result = fixture.run(APPLY_MOVE);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("changed"));
+    assert_eq!(fixture.dispatches(), "");
+
+    let fixture = move_fixture();
+    let resized = move_client("0x11", 11).replace("\"size\":[100,100]", "\"size\":[120,100]");
+    fixture.write("changed-activewindow", &resized);
+    fixture.write("changed-clients", &format!("[{resized}]"));
+    assert!(!fixture.run(APPLY_MOVE).status.success());
+    assert_eq!(fixture.dispatches(), "");
+
+    let fixture = move_fixture();
+    fixture.write(
+        "changed-workspaces",
+        &format!(
+            "[{},{}]",
+            move_workspace(11, 1, "fixture-monitor", 0),
+            move_workspace(13, 0, "fixture-monitor", 0)
+        ),
+    );
+    let result = fixture.run(APPLY_MOVE);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("changed"));
+    assert_eq!(fixture.dispatches(), "");
+
+    let fixture = move_fixture();
+    fixture.write(
+        "changed-workspaces",
+        &format!(
+            "[{},{}]",
+            move_workspace(11, 1, "fixture-monitor", 0),
+            move_workspace(13, 1, "fixture-monitor", 0)
+        ),
+    );
+    assert!(!fixture.run(APPLY_MOVE).status.success());
+    assert_eq!(fixture.dispatches(), "");
+}
+
+#[test]
+fn move_verifies_exact_source_focus_monitor_and_destination_without_retry() {
+    for mode in [
+        "no-change",
+        "bad-ack",
+        "wrong-window",
+        "wrong-workspace",
+        "wrong-monitor",
+        "occupied-origin",
+        "focus-mismatch",
+    ] {
+        let fixture = move_fixture();
+        match mode {
+            "no-change" | "bad-ack" => fixture.write(mode, ""),
+            "wrong-window" => {
+                let other = move_client("0x22", 13);
+                fixture.write("after-activewindow", &other);
+                fixture.write("after-clients", &format!("[{other}]"));
+            }
+            "wrong-workspace" => {
+                fixture.write(
+                    "after-activeworkspace",
+                    &move_workspace(14, 1, "fixture-monitor", 0),
+                );
+                fixture.write("after-monitors", &move_monitor(14, "fixture-monitor", 0));
+                let client = move_client("0x11", 14);
+                fixture.write("after-activewindow", &client);
+                fixture.write("after-clients", &format!("[{client}]"));
+            }
+            "wrong-monitor" => {
+                fixture.write(
+                    "after-activeworkspace",
+                    &move_workspace(13, 1, "other-monitor", 1),
+                );
+                fixture.write("after-monitors", &move_monitor(13, "other-monitor", 1));
+                let client = move_client("0x11", 13).replace("\"monitor\":0", "\"monitor\":1");
+                fixture.write("after-activewindow", &client);
+                fixture.write("after-clients", &format!("[{client}]"));
+            }
+            "occupied-origin" => fixture.write(
+                "after-clients",
+                &format!("[{},{}]", move_client("0x11", 13), move_client("0x22", 11)),
+            ),
+            "focus-mismatch" => fixture.write("after-activewindow", "{}"),
+            _ => unreachable!(),
+        }
+        let result = fixture.run(APPLY_MOVE);
+        assert!(!result.status.success(), "verified {mode}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("unverified")
+                || String::from_utf8_lossy(&result.stderr).contains("no retry")
+        );
+        assert_eq!(fixture.dispatches().lines().count(), 1);
+    }
+    let fixture = move_fixture();
+    fixture.write(
+        "before-workspaces",
+        &format!(
+            "[{},{}]",
+            move_workspace(11, 1, "fixture-monitor", 0),
+            move_workspace(13, 0, "fixture-monitor", 0)
+        ),
+    );
+    fixture.write(
+        "after-activeworkspace",
+        &move_workspace(13, 1, "fixture-monitor", 0)
+            .replace("\"tiledLayout\":\"dwindle\"", "\"tiledLayout\":\"master\""),
+    );
+    let result = fixture.run(APPLY_MOVE);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("no retry"));
+    assert_eq!(fixture.dispatches().lines().count(), 1);
+}
+
+#[test]
+fn move_rejects_unreviewed_versions_and_destination_active_elsewhere() {
+    let fixture = move_fixture();
+    fixture.script("omarchy-version", "#!/bin/sh\nprintf '4.7.0-1\\n'\n");
+    assert!(!fixture.run(APPLY_MOVE).status.success());
+    assert_eq!(fixture.dispatches(), "");
+    let fixture = move_fixture();
+    fixture.write(
+        "version-json",
+        r#"{"version":"0.57.2","commit":"different","dirty":false}"#,
+    );
+    assert!(!fixture.run(APPLY_MOVE).status.success());
+    assert_eq!(fixture.dispatches(), "");
+    let fixture = move_fixture();
+    let local = move_monitor(11, "fixture-monitor", 0);
+    let remote = r#"{"id":1,"name":"other-monitor","focused":false,"activeWorkspace":{"id":13,"type":"normal"}}"#;
+    fixture.write(
+        "before-monitors",
+        &format!("[{},{}]", &local[1..local.len() - 1], remote),
+    );
+    assert!(!fixture.run(APPLY_MOVE).status.success());
+    assert_eq!(fixture.dispatches(), "");
+}
