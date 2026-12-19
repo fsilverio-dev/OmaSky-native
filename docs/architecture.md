@@ -33,11 +33,11 @@ The planner requires exactly two distinct eligible client identities. The target
 
 This uses the observed Hyprland 0.57.2 schema, including `workspace.type`, `monitorID`, `tiledLayout`, `visible`, `acceptsInput` and `specialWorkspace`'s empty fields. Missing required fields fail closed. Additional compositor versions and layouts require separate compatibility review. No additional dependency, filesystem write, privilege or data destination is introduced. Roll back by using the prior reviewed executable.
 
-## M1B native window movement (live acceptance pending)
+## M1B native window movement
 
 Source inspection on the installed Omarchy package 4.6.1-1 and Hyprland 0.57.2 established the initial capability. Omarchy upstream [v4.6.1, revision 9cf54d3968224fa84cb3e8e8c326b62a0f6f4a6c](https://github.com/omacom/omarchy/tree/9cf54d3968224fa84cb3e8e8c326b62a0f6f4a6c) contains matching installed `default/hypr/monitor-workspaces.lua` and `default/hypr/bindings/tiling.lua` files (SHA-256 compared). Read-only effective binding discovery returned ten exact move-and-follow records and ten silent move records. The helper resolves the slot for the active monitor, reclaims an existing foreign workspace if necessary and dispatches a window move addressed to the current active window. The default `o.workspaces.move_window(N)` follows the window. The explicit `o.workspaces.move_window(N, false)` moves silently and can select another focus on the old workspace. Only the default follow expression is allowlisted in M1B. It is reconstructed from a canonical slot 1–10. Remaps are discovered dynamically; silent, compound, ambiguous, injected and unknown forms are excluded. The explicit silent variant is deferred.
 
-The corresponding [Hyprland Lua dispatcher](https://github.com/hyprwm/Hyprland/blob/11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947/src/config/lua/bindings/LuaBindingsDispatchers.cpp) converts follow=false into silent movement. The [native action implementation](https://github.com/hyprwm/Hyprland/blob/11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947/src/config/shared/actions/ConfigActions.cpp) requests creation of an absent workspace on the focused monitor, moves the window, follows the destination monitor and workspace, focuses the moved window, and can warp the pointer. Silent movement skips the destination-follow path and can focus a remaining window or unfocus. These semantics were inspected in source; actual live movement acceptance is pending.
+The corresponding [Hyprland Lua dispatcher](https://github.com/hyprwm/Hyprland/blob/11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947/src/config/lua/bindings/LuaBindingsDispatchers.cpp) converts follow=false into silent movement. The [native action implementation](https://github.com/hyprwm/Hyprland/blob/11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947/src/config/shared/actions/ConfigActions.cpp) requests creation of an absent workspace on the focused monitor, moves the window, follows the destination monitor and workspace, focuses the moved window, and can warp the pointer. Silent movement skips the destination-follow path and can focus a remaining window or unfocus. These semantics were inspected in source. The maintainer subsequently verified the constrained move-and-follow round trip in a real session; see the acceptance record below.
 
 The move capability checks the installed `omarchy-version` result and the Hyprland version, build revision and clean-tree flag from `hyprctl -j version`. A version or revision mismatch prevents movement planning/execution. The installed tools and stock Lua behavior remain trusted; exact matching records alone cannot establish the meaning of modified helpers. No configuration is evaluated or adapted by OmaSky.
 
@@ -70,11 +70,20 @@ The maintainer verified implementation commit [`2c80ceaa321d05f94f6839ea2d7b3cfe
 | Read-only planning | Left, right, up and down all succeeded |
 | Explicit execution | Left, right, up and down all verified successfully |
 
-The acceptance confirms the constrained two-window dwindle path on this installation. Master remains unverified in a real session. Other compositor versions, additional layouts and larger window topologies require separate validation. Non-atomic state checks, fail-closed eligibility, explicit single-action consent, and stopping after any unverified result remain applicable. The acceptance authorizes M1A review; broader lifecycle, movement, clipboard and release milestones remain pending.
+The acceptance confirms the constrained two-window dwindle path on this installation. Master remains unverified in a real session. Other compositor versions, additional layouts and larger window topologies require separate validation. Non-atomic state checks, fail-closed eligibility, explicit single-action consent, and stopping after any unverified result remain applicable. The acceptance authorizes M1A review; broader movement variants, lifecycle, clipboard and release milestones remain pending.
 
-### M1B proposed maintainer acceptance
+### M1B maintainer-approved real-session acceptance
 
-After review and explicit authorization, use one disposable tiled terminal in a regular workspace, with another slot in its monitor block empty or absent (for example source slot 3 and destination slot 4). Run `omasky bindings`, `omasky plan move window workspace 4`, and only after confirming the expected absolute workspace ID, `omasky apply move window workspace 4`. Confirm the original terminal moved and is focused on the same monitor. If the original slot is now empty, repeat plan/apply for slot 3 to move back. Stop on any unexpected or unverified outcome. Verify both empty and absent destination cases and a rejection for an occupied destination. During development, live read-only discovery recognized ten move-and-follow slots and the planner correctly refused the active three-window workspace. Successful live planning and movement are pending the disposable-window acceptance. No live dispatch was performed during development.
+The maintainer verified implementation commit [`c294c93856638cc3c1812d1d465fca638637efd4`](https://github.com/fsilverio-dev/OmaSky-native/commit/c294c93856638cc3c1812d1d465fca638637efd4) on Arch Linux, Omarchy 4.6.1-1 and Hyprland 0.57.2 ([issue #8](https://github.com/fsilverio-dev/OmaSky-native/issues/8), [PR #9](https://github.com/fsilverio-dev/OmaSky-native/pull/9)).
+
+| Check | Maintainer-observed result |
+| --- | --- |
+| Read-only movement planning | Successful |
+| Native binding recognition | SUPER SHIFT + 4 and SUPER SHIFT + 3 |
+| Forward move-and-follow | Verified workspace 3 → workspace 4 |
+| Return move-and-follow | Verified workspace 4 → workspace 3 |
+
+During development, live read-only discovery recognized ten move-and-follow slots and the planner correctly refused the active three-window workspace. Synthetic tests cover empty and absent destinations, occupied and foreign-monitor destination rejection, unsupported configurations, changed state or bindings, and failed postconditions. The maintainer's live acceptance confirms the round-trip move-and-follow path; the specific empty-versus-absent destination cases were not separately recorded. Occupied-destination rejection has synthetic coverage only; multi-monitor movement and silent movement remain unsupported and were not live-tested. The existing version gate, explicit single-action consent, sole-source eligibility, same-monitor destination checks, and stopping on any unverified result remain applicable. M1C and release review remain pending.
 
 ## Interface references
 
