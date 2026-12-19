@@ -6,7 +6,8 @@ This independent Omarchy project begins from the comparative research of the ear
 | --- | --- |
 | [M0](https://github.com/fsilverio-dev/OmaSky-native/issues/1) | Native workspace action architecture — accepted on Hyprland 0.57.2 |
 | [M1A](https://github.com/fsilverio-dev/OmaSky-native/issues/4) | Directional window navigation — accepted on Hyprland 0.57.2 |
-| M1B–M1C | Window movement, lifecycle and Universal copy/paste safeguards |
+| [M1B](https://github.com/fsilverio-dev/OmaSky-native/issues/8) | Native window move-and-follow to empty or absent monitor-relative workspace slots; accepted on Omarchy 4.6.1-1 / Hyprland 0.57.2 |
+| M1C | Lifecycle and Universal copy/paste safeguards |
 | M2 | Minimal Quickshell interface and theme matching |
 | M3 | Native top bar, independent identity, reversible installation |
 | M4 | Local AI, on-demand screen interpretation and performance |
@@ -27,7 +28,7 @@ Maintainer-confirmed real-session acceptance on 19 December 2026 on the ThinkPad
 
 Implement verified workspace/window focus, window movement and live keybinding discovery; support remaps, Universal copy/paste and selected native app actions. Distinguish clipboard data access from invoking an app's copy/paste binding. Never execute arbitrary model-generated shell/Lua. Introduce robust runtime cancellation and Stop semantics before multi-step actions. Use typed commands, consent boundaries and validated outcomes; no inference for deterministic known actions.
 
-M1A covers four typed directional native focus actions in a two-window tiled configuration. M1B introduces window-to-workspace movement and related refinements. M1C introduces runtime lifecycle, independent Stop and the focus-sensitive Universal copy/paste design. M1A passed maintainer-approved real-session acceptance on Arch Linux, Omarchy and Hyprland 0.57.2 at commit `2c80ceaa321d05f94f6839ea2d7b3cfe27699549`. The session confirmed 259 discovered records, ten workspace slots, four directional bindings, correct three-window rejection and verified planning and execution in all four directions with two disposable tiled terminals on workspace 3 using dwindle. See [acceptance details](docs/architecture.md#acceptance). M1B and M1C remain planned.
+M1A covers four typed directional native focus actions in a two-window tiled configuration. M1B introduces window-to-workspace movement and related refinements. M1C introduces runtime lifecycle, independent Stop and the focus-sensitive Universal copy/paste design. M1A passed maintainer-approved real-session acceptance on Arch Linux, Omarchy and Hyprland 0.57.2 at commit `2c80ceaa321d05f94f6839ea2d7b3cfe27699549`. The session confirmed 259 discovered records, ten workspace slots, four directional bindings, correct three-window rejection and verified planning and execution in all four directions with two disposable tiled terminals on workspace 3 using dwindle. See [acceptance details](docs/architecture.md#acceptance). M1B passed maintainer real-session acceptance at commit `c294c93856638cc3c1812d1d465fca638637efd4` on Arch Linux, Omarchy 4.6.1-1 and Hyprland 0.57.2. Read-only planning and native SUPER SHIFT + 4 / SUPER SHIFT + 3 binding recognition succeeded, with verified movement and follow from workspace 3 to 4 and back. Occupied-destination rejection remains synthetically verified; multi-monitor and silent movement remain outside the live acceptance scope. See [M1B acceptance details](docs/architecture.md#m1b-maintainer-approved-real-session-acceptance). M1C remains planned.
 
 ### Native-first compatibility and progressive personalization
 

@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+mod movement;
 mod window;
+pub use movement::{EmptyWorkspace, MoveBackend, MovePlan, MoveSnapshot, apply_move, plan_move};
 pub use window::{Direction, WindowBackend, WindowPlan, WindowSnapshot, apply_window, plan_window};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
@@ -49,6 +51,31 @@ impl FromStr for WorkspaceSlot {
             return Err("Omarchy workspace slot must be in 1..=10");
         }
         Ok(Self(id))
+    }
+}
+
+impl fmt::Display for WorkspaceSlot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl WorkspaceSlot {
+    pub fn move_expression(self) -> String {
+        format!("o.workspaces.move_window({self})")
+    }
+
+    fn resolve(self, workspace: WorkspaceId, monitor_block: Option<u32>) -> Result<WorkspaceId> {
+        let block = monitor_block.ok_or("focused monitor workspace block unavailable")?;
+        if (workspace.0 - 1) / 10 != block {
+            return Err("active workspace is outside its monitor block");
+        }
+        block
+            .checked_mul(10)
+            .and_then(|base| base.checked_add((self.0).0))
+            .filter(|id| *id <= i32::MAX as u32)
+            .map(WorkspaceId)
+            .ok_or("invalid monitor workspace block")
     }
 }
 
@@ -107,11 +134,19 @@ fn declared_focus(dispatcher: &str, argument: &str) -> Option<FocusTarget> {
 enum BindingAction {
     Workspace(FocusTarget),
     Window(Direction),
+    Move(WorkspaceSlot),
 }
 
 fn declared_action(dispatcher: &str, argument: &str) -> Option<BindingAction> {
     if dispatcher != "lua" {
         return None;
+    }
+    if let Some(slot) = argument
+        .strip_prefix("o.workspaces.move_window(")
+        .and_then(|text| text.strip_suffix(')'))
+        .and_then(|text| text.parse::<WorkspaceSlot>().ok())
+    {
+        return (slot.move_expression() == argument).then_some(BindingAction::Move(slot));
     }
     Direction::ALL
         .into_iter()
@@ -120,10 +155,10 @@ fn declared_action(dispatcher: &str, argument: &str) -> Option<BindingAction> {
         .or_else(|| declared_focus(dispatcher, argument).map(BindingAction::Workspace))
 }
 
-// A directional record must describe a single chord. Omarchy formats a
+// A window action record must describe a single chord. Omarchy formats a
 // chord as optional modifiers followed by one key, and joins alternatives
 // with " / ". Keep the key and modifiers dynamic.
-fn single_direction_chord(chord: &str) -> bool {
+fn single_chord(chord: &str) -> bool {
     let (modifiers, key) = chord.rsplit_once(" + ").unwrap_or(("", chord));
     !modifiers.contains(['+', '/', ',', '&'])
         && !key.is_empty()
@@ -136,6 +171,7 @@ pub struct BindingCatalog {
     record_count: usize,
     focus: BTreeMap<FocusTarget, BTreeSet<String>>,
     directions: BTreeMap<Direction, BTreeSet<String>>,
+    moves: BTreeMap<WorkspaceSlot, BTreeSet<String>>,
 }
 
 impl BindingCatalog {
@@ -158,7 +194,7 @@ impl BindingCatalog {
             record_count += 1;
             let target = declared_action(dispatcher, argument);
             // Omarchy may combine alternative chords into one display row.
-            // Check each constituent for collisions with a directional row.
+            // Check each constituent for collisions with a window action row.
             for member in chord.split(" / ").map(str::trim) {
                 if let Some(previous) = individual.insert(member.to_owned(), target) {
                     if previous != target {
@@ -177,6 +213,7 @@ impl BindingCatalog {
         }
         let mut focus: BTreeMap<FocusTarget, BTreeSet<String>> = BTreeMap::new();
         let mut directions: BTreeMap<Direction, BTreeSet<String>> = BTreeMap::new();
+        let mut moves: BTreeMap<WorkspaceSlot, BTreeSet<String>> = BTreeMap::new();
         for (chord, target) in entries {
             if ambiguous.contains(&chord) {
                 continue;
@@ -186,9 +223,14 @@ impl BindingCatalog {
                     focus.entry(target).or_default().insert(chord);
                 }
                 Some(BindingAction::Window(direction))
-                    if single_direction_chord(&chord) && !ambiguous_individual.contains(&chord) =>
+                    if single_chord(&chord) && !ambiguous_individual.contains(&chord) =>
                 {
                     directions.entry(direction).or_default().insert(chord);
+                }
+                Some(BindingAction::Move(slot))
+                    if single_chord(&chord) && !ambiguous_individual.contains(&chord) =>
+                {
+                    moves.entry(slot).or_default().insert(chord);
                 }
                 _ => {}
             }
@@ -197,6 +239,7 @@ impl BindingCatalog {
             record_count,
             focus,
             directions,
+            moves,
         })
     }
 
@@ -210,6 +253,10 @@ impl BindingCatalog {
 
     pub fn directions(&self) -> &BTreeMap<Direction, BTreeSet<String>> {
         &self.directions
+    }
+
+    pub fn moves(&self) -> &BTreeMap<WorkspaceSlot, BTreeSet<String>> {
+        &self.moves
     }
 }
 
@@ -283,19 +330,7 @@ pub fn plan(backend: &impl Backend, requested: WorkspaceId) -> Result<Plan> {
     let (expected_workspace, slot_target_exists) = match target {
         FocusTarget::Absolute(id) => (id, None),
         FocusTarget::Slot(slot) => {
-            let block = before
-                .monitor_block
-                .ok_or("focused monitor workspace block unavailable")?;
-            // Refuse guest workspaces and inconsistent/stale block mappings.
-            if (before.workspace.0 - 1) / 10 != block {
-                return Err("active workspace is outside its monitor block");
-            }
-            let id = block
-                .checked_mul(10)
-                .and_then(|base| base.checked_add((slot.0).0))
-                .filter(|id| *id <= i32::MAX as u32)
-                .map(WorkspaceId)
-                .ok_or("invalid monitor workspace block")?;
+            let id = slot.resolve(before.workspace, before.monitor_block)?;
             let exists = backend.slot_target_exists_locally(id, &before.monitor)?;
             (id, Some(exists))
         }

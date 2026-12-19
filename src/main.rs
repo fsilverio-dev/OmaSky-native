@@ -1,7 +1,7 @@
 use omasky::omarchy::Omarchy;
 use omasky::runtime::{
-    Backend, Direction, Outcome, Result, Snapshot, WorkspaceId, apply, apply_window, plan,
-    plan_window,
+    Backend, Direction, Outcome, Result, Snapshot, WorkspaceId, WorkspaceSlot, apply, apply_move,
+    apply_window, plan, plan_move, plan_window,
 };
 use std::process::ExitCode;
 
@@ -15,11 +15,13 @@ Usage:
   omasky apply workspace ID
   omasky plan window DIRECTION
   omasky apply window DIRECTION
+  omasky plan move window workspace SLOT
+  omasky apply move window workspace SLOT
   omasky --help
   omasky --version
 
 Directions: left, right, up, down. Discovery and plan do not dispatch actions.
-Apply explicitly requests one native focus change; review the source before real-session use.
+Apply explicitly requests one native focus or move-and-follow action; review the source before real-session use.
 ";
 
 fn print_state(state: &Snapshot) {
@@ -54,8 +56,15 @@ fn run(args: &[String]) -> Result<()> {
                 "Supported window directions: {}",
                 bindings.directions().len()
             );
-            if bindings.supported().is_empty() && bindings.directions().is_empty() {
-                return Err("no supported native focus bindings found");
+            println!(
+                "Discovered move-and-follow slots: {}",
+                bindings.moves().len()
+            );
+            if bindings.supported().is_empty()
+                && bindings.directions().is_empty()
+                && bindings.moves().is_empty()
+            {
+                return Err("no supported native action bindings found");
             }
             println!("Discovery ready (no desktop action dispatched).");
         }
@@ -75,8 +84,16 @@ fn run(args: &[String]) -> Result<()> {
                     println!("Window {direction}: {chord}");
                 }
             }
-            if catalog.supported().is_empty() && catalog.directions().is_empty() {
-                return Err("no supported native focus bindings found");
+            for (slot, chords) in catalog.moves() {
+                for chord in chords {
+                    println!("Move window and follow to workspace slot {slot}: {chord}");
+                }
+            }
+            if catalog.supported().is_empty()
+                && catalog.directions().is_empty()
+                && catalog.moves().is_empty()
+            {
+                return Err("no supported native action bindings found");
             }
         }
         [command, action, target] if command == "plan" && action == "workspace" => {
@@ -111,6 +128,37 @@ fn run(args: &[String]) -> Result<()> {
             let direction: Direction = target.parse()?;
             apply_window(&Omarchy::connect()?, direction)?;
             println!("Verified active window: {direction} tiled neighbour");
+        }
+        [command, action, window, workspace, target]
+            if command == "plan"
+                && action == "move"
+                && window == "window"
+                && workspace == "workspace" =>
+        {
+            let slot: WorkspaceSlot = target.parse()?;
+            let proposed = plan_move(&Omarchy::connect()?, slot)?;
+            println!(
+                "Plan: move focused window and follow to workspace slot {}",
+                proposed.slot
+            );
+            println!(
+                "Expected Hyprland workspace ID: {}",
+                proposed.expected_workspace
+            );
+            for chord in proposed.chords {
+                println!("Matching binding: {chord}");
+            }
+            println!("No desktop action dispatched.");
+        }
+        [command, action, window, workspace, target]
+            if command == "apply"
+                && action == "move"
+                && window == "window"
+                && workspace == "workspace" =>
+        {
+            let slot: WorkspaceSlot = target.parse()?;
+            let actual = apply_move(&Omarchy::connect()?, slot)?;
+            println!("Verified moved window active on workspace: {actual}");
         }
         _ => return Err("unsupported command; see --help"),
     }
