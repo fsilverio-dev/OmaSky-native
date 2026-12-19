@@ -11,6 +11,7 @@ This independent Omarchy project begins from the comparative research of the ear
 | M3 | Native top bar, independent identity, reversible installation |
 | M4 | Local AI, on-demand screen interpretation and performance |
 | M5 | Progressive voice, annotations and wider Omarchy integration |
+| M6 | Optional local gaze-aware assistance (deferred research) |
 
 ## M0 — Architecture and proof of concept
 
@@ -43,6 +44,21 @@ Discover/select local Ollama models and provide opt-in text and screen interpret
 ## M5 — Progressive assistance
 
 Evaluate local microphone/speech compatibility, optional voice and visual annotation, and more native Omarchy actions. Add configuration only where real workflows justify it. These are progressive additions, not prerequisites for v1.
+
+## M6 — Gaze-aware assistance (deferred)
+
+Goal: combine local webcam gaze estimation with voice, screen interpretation and native desktop state for hands-free spatial references such as "copy this code block and paste it over there". Prioritize responsiveness and reliable target identification over pixel-perfect eye-cursor accuracy.
+
+- M6A: benchmark lightweight local engines (candidate leads: EyeTrax, OpenSeeFace with a gaze mapping layer, and simple calibrated head/eye landmark classifiers). Compare licensing, CPU load, power, latency, calibration and target accuracy on ordinary laptop webcams. No engine selected yet.
+- M6B: begin with coarse 2×2 screen regions, evaluate 4×4 only if useful, and map gaze to actual visible window geometry using compositor state. Support an unknown/ambiguous target; do not force a selection.
+- M6C: combine timestamped gaze context with explicit voice commands, source/destination selection, on-demand visual interpretation and visible target confirmation. Gaze alone never authorizes execution. Revalidate target and focus before any clipboard or desktop action.
+- M6D: consider an optional eye cursor only if earlier experiments justify it; no automatic click from ordinary blinking or looking.
+
+Privacy: opt-in, entirely on-device webcam processing, no cloud transmission, no retained frames or gaze history by default, no identity recognition or emotion inference. Visible camera status, independent Stop, suspend on lock and release the camera when disabled. Keep the optional perception engine separate from the native Rust action runtime; no continuous LLM inference for gaze.
+
+Provisional research targets, not measured results: at least 95% correct window identification on supported layouts (report abstentions separately), 15 Hz updates, under 100 ms processing latency, under 10% total CPU capacity, under 60 seconds calibration, zero uncommanded actions. Measure lighting, glasses, head movement, battery impact and multi-monitor limitations; prioritize safe abstention and practical usability over grid resolution.
+
+Start only after reliable native actions, cancellation, voice and visual targeting are established and the maintainer approves a research spike. Not a v1 requirement; no dependencies or implementation work authorized by this roadmap entry.
 
 ## v1 and release gates
 
