@@ -234,3 +234,409 @@ fn native_slot_does_not_retry_when_absolute_postcondition_fails() {
     assert!(String::from_utf8(output.stderr).unwrap().contains("no retry"));
     assert_eq!(fixture.dispatches(), "o.workspaces.focus(3)\n");
 }
+
+fn window_json(address: &str, x: i32, y: i32) -> String {
+    format!(
+        r#"{{"address":"{address}","workspace":{{"id":1,"type":"normal"}},
+        "monitor":0,"at":[{x},{y}],"size":[100,100],"mapped":true,
+        "visible":true,"hidden":false,"acceptsInput":true,"floating":false,
+        "pinned":false,"pinFullscreened":false,"fullscreen":0,"fullscreenClient":0,
+        "grouped":[],"swallowing":"0x0","title":"fixture-secret-window-title",
+        "class":"fixture-secret-class"}}"#
+    )
+}
+
+fn window_fixture() -> Fixture {
+    let fixture = Fixture::new();
+    fixture.write("first", &window_json("0x11", 0, 0));
+    fixture.write("second", &window_json("0x22", 110, 0));
+    fixture.write("active", "first");
+    fixture.write(
+        "workspace-json",
+        r#"{"id":1,"type":"normal","monitor":"fixture-monitor",
+        "monitorID":0,"windows":2,"hasfullscreen":false,"tiledLayout":"dwindle"}"#,
+    );
+    fixture.write(
+        "monitors-json",
+        r#"[{"id":0,"name":"fixture-monitor","focused":true,
+        "disabled":false,"dpmsStatus":true,"mirrorOf":"none",
+        "activeWorkspace":{"id":1,"type":"normal"},
+        "specialWorkspace":{"address":"","name":"","type":""},
+        "serial":"fixture-secret-serial"}]"#,
+    );
+    fixture.write(
+        "records",
+        concat!(
+            "ALT + H → fixture-private-label\tlua\thl.dsp.focus({ direction = \"l\" })\n",
+            "ALT + L → fixture-private-label\tlua\thl.dsp.focus({ direction = \"r\" })\n",
+            "ALT + K → fixture-private-label\tlua\thl.dsp.focus({ direction = \"u\" })\n",
+            "ALT + J → fixture-private-label\tlua\thl.dsp.focus({ direction = \"d\" })\n",
+        ),
+    );
+    fixture.script(
+        "hyprctl",
+        r#"#!/bin/sh
+case "$1 $2" in
+  "-j activeworkspace") cat "$FIXTURE/workspace-json" ;;
+  "-j monitors") cat "$FIXTURE/monitors-json" ;;
+  "-j clients")
+    if [ -f "$FIXTURE/change-second" ]; then
+      if [ -f "$FIXTURE/clients-read" ]; then
+        cp "$FIXTURE/change-second" "$FIXTURE/second"
+      fi
+      touch "$FIXTURE/clients-read"
+    fi
+    if [ -f "$FIXTURE/clients-json" ]; then
+      cat "$FIXTURE/clients-json"
+    else
+      printf '[%s,%s]\n' "$(cat "$FIXTURE/first")" "$(cat "$FIXTURE/second")"
+    fi
+    ;;
+  "-j activewindow") cat "$FIXTURE/$(cat "$FIXTURE/active")" ;;
+  *) exit 2 ;;
+esac
+"#,
+    );
+    fixture.script(
+        "omarchy-menu-keybindings",
+        r#"#!/bin/sh
+case "$1" in
+  --records)
+    if [ -f "$FIXTURE/change-bindings" ] && [ -f "$FIXTURE/records-read" ]; then
+      cat "$FIXTURE/change-bindings"
+    else
+      cat "$FIXTURE/records"
+    fi
+    touch "$FIXTURE/records-read"
+    ;;
+  --dispatch)
+    [ "$#" -eq 3 ] && [ "$2" = lua ] || exit 3
+    case "$3" in
+      'hl.dsp.focus({ direction = "r" })'|'hl.dsp.focus({ direction = "d" })') target=second ;;
+      'hl.dsp.focus({ direction = "l" })'|'hl.dsp.focus({ direction = "u" })') target=first ;;
+      *) exit 3 ;;
+    esac
+    printf '%s\n' "$3" >> "$FIXTURE/dispatches"
+    if [ ! -f "$FIXTURE/no-change" ]; then
+      printf '%s' "$target" > "$FIXTURE/active"
+    fi
+    if [ -f "$FIXTURE/bad-ack" ]; then
+      printf 'fixture-private-error\n'
+    else
+      printf 'ok\n'
+    fi
+    ;;
+  *) exit 2 ;;
+esac
+"#,
+    );
+    fixture
+}
+
+#[test]
+fn window_discovery_plan_and_apply_use_exact_native_argv_without_sensitive_output() {
+    let fixture = window_fixture();
+    let bindings = fixture.run(&["bindings"]);
+    assert!(bindings.status.success(), "{bindings:?}");
+    for (direction, chord) in [("left", "H"), ("right", "L"), ("up", "K"), ("down", "J")] {
+        assert!(stdout(&bindings).contains(&format!("Window {direction}: ALT + {chord}")));
+    }
+    let plan = fixture.run(&["plan", "window", "right"]);
+    assert!(plan.status.success(), "{plan:?}");
+    assert!(stdout(&plan).contains("Matching binding: ALT + L"));
+    assert!(stdout(&plan).contains("No desktop action dispatched."));
+    assert_eq!(fixture.dispatches(), "");
+    let output = fixture.run(&["apply", "window", "right"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout(&output).contains("Verified active window: right tiled neighbour"));
+    assert_eq!(
+        fixture.dispatches(),
+        "hl.dsp.focus({ direction = \"r\" })\n"
+    );
+    let left = fixture.run(&["apply", "window", "left"]);
+    assert!(left.status.success(), "{left:?}");
+    assert_eq!(fixture.dispatches().lines().count(), 2);
+    assert!(
+        fixture
+            .dispatches()
+            .ends_with("hl.dsp.focus({ direction = \"l\" })\n")
+    );
+    for output in [bindings, plan, output, left] {
+        for secret in ["fixture-private", "fixture-secret", "0x11", "0x22"] {
+            assert!(!stdout(&output).contains(secret));
+            assert!(!String::from_utf8_lossy(&output.stderr).contains(secret));
+        }
+    }
+}
+
+#[test]
+fn window_vertical_actions_and_invalid_directions() {
+    let fixture = window_fixture();
+    fixture.write("second", &window_json("0x22", 0, 110));
+    for direction in ["right", "left", "up", "down;bad", "r", "UP"] {
+        let output = fixture.run(&["apply", "window", direction]);
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(fixture.dispatches(), "");
+    }
+    for direction in ["down", "up"] {
+        let output = fixture.run(&["apply", "window", direction]);
+        assert!(output.status.success(), "{output:?}");
+    }
+    assert_eq!(
+        fixture.dispatches(),
+        "hl.dsp.focus({ direction = \"d\" })\nhl.dsp.focus({ direction = \"u\" })\n"
+    );
+}
+
+#[test]
+fn window_rejects_unsupported_clients_and_workspace_topology() {
+    let normal = window_json("0x22", 110, 0);
+    for (needle, replacement) in [
+        ("\"floating\":false", "\"floating\":true"),
+        ("\"grouped\":[]", "\"grouped\":[\"0x11\"]"),
+        ("\"fullscreen\":0", "\"fullscreen\":1"),
+        ("\"fullscreenClient\":0", "\"fullscreenClient\":2"),
+        ("\"mapped\":true", "\"mapped\":false"),
+        ("\"visible\":true", "\"visible\":false"),
+        ("\"hidden\":false", "\"hidden\":true"),
+        ("\"acceptsInput\":true", "\"acceptsInput\":false"),
+        ("\"pinned\":false", "\"pinned\":true"),
+        ("\"pinFullscreened\":false", "\"pinFullscreened\":true"),
+        ("\"swallowing\":\"0x0\"", "\"swallowing\":\"0x33\""),
+        ("\"monitor\":0", "\"monitor\":1"),
+        ("\"type\":\"normal\"", "\"type\":\"special\""),
+        ("\"size\":[100,100]", "\"size\":[100.5,100]"),
+        ("\"grouped\":[]", "\"grouped\":null"),
+    ] {
+        let fixture = window_fixture();
+        fixture.write("second", &normal.replace(needle, replacement));
+        let output = fixture.run(&["apply", "window", "right"]);
+        assert!(!output.status.success(), "accepted {replacement}");
+        assert_eq!(fixture.dispatches(), "");
+    }
+    let fixture = window_fixture();
+    let workspace = fs::read_to_string(fixture.path("workspace-json")).unwrap();
+    let monitors = fs::read_to_string(fixture.path("monitors-json")).unwrap();
+    for (original, file, needle, replacement) in [
+        (
+            &workspace,
+            "workspace-json",
+            "\"windows\":2",
+            "\"windows\":3",
+        ),
+        (
+            &workspace,
+            "workspace-json",
+            "\"type\":\"normal\"",
+            "\"type\":\"special\"",
+        ),
+        (
+            &workspace,
+            "workspace-json",
+            "\"hasfullscreen\":false",
+            "\"hasfullscreen\":true",
+        ),
+        (
+            &workspace,
+            "workspace-json",
+            "\"tiledLayout\":\"dwindle\"",
+            "\"tiledLayout\":\"scrolling\"",
+        ),
+        (
+            &monitors,
+            "monitors-json",
+            "\"focused\":true",
+            "\"focused\":false",
+        ),
+        (&monitors, "monitors-json", "\"id\":0", "\"id\":1"),
+        (
+            &monitors,
+            "monitors-json",
+            "\"type\":\"\"",
+            "\"type\":\"special\"",
+        ),
+    ] {
+        fixture.write(file, &original.replace(needle, replacement));
+        let output = fixture.run(&["apply", "window", "right"]);
+        assert!(!output.status.success(), "accepted {replacement}");
+        assert_eq!(fixture.dispatches(), "");
+        fixture.write(file, original);
+    }
+    let first = window_json("0x11", 0, 0);
+    let third = window_json("0x33", 220, 0);
+    for clients in [format!("[{first}]"), format!("[{first},{normal},{third}]")] {
+        fixture.write("clients-json", &clients);
+        assert!(!fixture.run(&["apply", "window", "right"]).status.success());
+        assert_eq!(fixture.dispatches(), "");
+    }
+}
+
+#[test]
+fn window_rechecks_geometry_and_bindings_before_dispatch() {
+    let fixture = window_fixture();
+    fixture.write("change-second", &window_json("0x22", 120, 0));
+    let output = fixture.run(&["apply", "window", "right"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("changed"));
+    assert_eq!(fixture.dispatches(), "");
+
+    let fixture = window_fixture();
+    let records = fs::read_to_string(fixture.path("records")).unwrap();
+    fixture.write("change-bindings", &records.replace("ALT + L", "ALT + F8"));
+    let output = fixture.run(&["apply", "window", "right"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("changed"));
+    assert_eq!(fixture.dispatches(), "");
+}
+
+#[test]
+fn window_unverified_outcomes_are_never_retried() {
+    for flag in ["no-change", "bad-ack"] {
+        let fixture = window_fixture();
+        fixture.write(flag, "");
+        let output = fixture.run(&["apply", "window", "right"]);
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("no retry") || error.contains("unverified"));
+        assert!(!error.contains("fixture-private-error"));
+        assert_eq!(fixture.dispatches().lines().count(), 1);
+    }
+}
+
+#[test]
+fn window_uses_workspace_membership_for_visible_inactive_clients() {
+    let fixture = window_fixture();
+    let first = window_json("0x11", 0, 0);
+    let second = window_json("0x22", 110, 0);
+    // Hyprland 0.57.2 reports visible=true for unpinned ordinary clients on
+    // an inactive regular workspace on the same monitor.
+    let inactive = window_json("0x33", 0, 0).replace("\"id\":1", "\"id\":2");
+    fixture.write("clients-json", &format!("[{first},{second},{inactive}]"));
+    let plan = fixture.run(&["plan", "window", "right"]);
+    assert!(plan.status.success(), "{plan:?}");
+    assert!(stdout(&plan).contains("No desktop action dispatched."));
+    assert_eq!(fixture.dispatches(), "");
+
+    // Pinned clients and visible special/unknown-workspace clients can
+    // affect the focused monitor and must still prevent a plan.
+    for interfering in [
+        inactive.replace("\"pinned\":false", "\"pinned\":true"),
+        inactive
+            .replace("\"pinned\":false", "\"pinned\":true")
+            .replace("\"visible\":true", "\"visible\":false"),
+        inactive.replace("\"pinned\":false", "\"pinned\":null"),
+        inactive.replace("\"type\":\"normal\"", "\"type\":\"special\""),
+        inactive.replace("\"id\":2", "\"id\":-1"),
+    ] {
+        fixture.write("clients-json", &format!("[{first},{second},{interfering}]"));
+        let output = fixture.run(&["apply", "window", "right"]);
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(fixture.dispatches(), "");
+    }
+}
+
+#[test]
+fn window_diagnostics_distinguish_unsupported_workspace_and_malformed_responses() {
+    let fixture = window_fixture();
+    let workspace = fs::read_to_string(fixture.path("workspace-json")).unwrap();
+    for (needle, replacement, expected) in [
+        ("\"windows\":2", "\"windows\":3", "exactly two windows"),
+        (
+            "\"windows\":2",
+            "\"windows\":\"2\"",
+            "malformed activeworkspace",
+        ),
+        (
+            "\"hasfullscreen\":false",
+            "\"hasfullscreen\":true",
+            "fullscreen",
+        ),
+        (
+            "\"tiledLayout\":\"dwindle\"",
+            "\"tiledLayout\":\"scrolling\"",
+            "layout",
+        ),
+    ] {
+        fixture.write("workspace-json", &workspace.replace(needle, replacement));
+        let output = fixture.run(&["plan", "window", "right"]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+        assert_eq!(fixture.dispatches(), "");
+    }
+    fixture.write("workspace-json", &workspace);
+    let monitors = fs::read_to_string(fixture.path("monitors-json")).unwrap();
+    for (replacement, expected) in [
+        ("\"focused\":false", "unsupported focused monitor"),
+        ("\"focused\":null", "malformed monitors"),
+    ] {
+        fixture.write(
+            "monitors-json",
+            &monitors.replace("\"focused\":true", replacement),
+        );
+        let output = fixture.run(&["plan", "window", "right"]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+    }
+    fixture.write("monitors-json", &monitors);
+    let second = fs::read_to_string(fixture.path("second")).unwrap();
+    for (replacement, expected) in [
+        ("\"floating\":true", "unsupported tiled window"),
+        ("\"floating\":null", "malformed clients"),
+    ] {
+        fixture.write("second", &second.replace("\"floating\":false", replacement));
+        let output = fixture.run(&["plan", "window", "right"]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+    }
+    fixture.write("second", &second);
+    fixture.write("active", "empty-window");
+    fixture.write("empty-window", "{}");
+    let output = fixture.run(&["plan", "window", "right"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("no window focused"),
+        "{output:?}"
+    );
+    fixture.write("active", "first");
+    fixture.write("clients-json", "fixture-secret-invalid-json");
+    let output = fixture.run(&["plan", "window", "right"]);
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("malformed clients"), "{output:?}");
+    assert!(!error.contains("fixture-secret"));
+    assert_eq!(fixture.dispatches(), "");
+}
+
+#[test]
+fn window_diagnostics_distinguish_missing_helpers_without_leaking_stderr() {
+    let fixture = window_fixture();
+    fixture.script(
+        "jq",
+        "#!/bin/sh\nprintf 'fixture-secret-error\\n' >&2\nexit 127\n",
+    );
+    let output = fixture.run(&["plan", "window", "right"]);
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("jq helper unavailable"), "{output:?}");
+    assert!(!error.contains("fixture-secret"));
+    assert_eq!(fixture.dispatches(), "");
+
+    let fixture = window_fixture();
+    fixture.script("hyprctl", "#!/bin/sh\nexit 127\n");
+    let output = fixture.run(&["plan", "window", "right"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("hyprctl helper unavailable"),
+        "{output:?}"
+    );
+    assert_eq!(fixture.dispatches(), "");
+}

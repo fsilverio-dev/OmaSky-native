@@ -8,7 +8,7 @@ OmaSky is an independent open-source project for Omarchy on Arch Linux with Hypr
 
 ## Status
 
-**Experimental M0; no release.** The CLI supports discovery and a narrow workspace-focus prototype. The native action path remains subject to reviewed real-session acceptance. There is no GUI, model integration, clipboard access, background daemon, microphone or screen capture yet.
+**M0 and M1A accepted on Arch Linux, Omarchy and Hyprland 0.57.2; no release.** M1A real-session acceptance on the maintainer’s ThinkPad confirmed 259 discovered binding records, ten workspace slots, four directional bindings, rejection of a three-window topology, and verified planning and execution in all four directions with two disposable tiled terminals on workspace 3 using dwindle. See [acceptance details](docs/architecture.md#acceptance). There is no GUI, model integration, clipboard access, background daemon, microphone or screen capture yet.
 
 The runtime intentionally starts with no third-party Rust crates. On a live Omarchy desktop it expects the user-installed `omarchy-menu-keybindings`, `hyprctl`, `jq` and GNU `timeout` helpers. Rust 1.85 or newer and Cargo are needed for source builds. Run as a normal user; do not use sudo to launch OmaSky.
 
@@ -33,11 +33,14 @@ After review, run in your existing Hyprland session:
 ./target/release/omasky state
 ./target/release/omasky bindings
 ./target/release/omasky plan workspace 3
+./target/release/omasky plan window right
 ```
 
-Discovery and plan do not dispatch a desktop action. The installed Omarchy helper may use its own local binding cache and inspect the user's configured Lua; OmaSky does not modify configuration or store binding metadata. Only recognized numeric workspace-focus actions are listed; other records are counted but not executed or printed. Current Omarchy bindings use slots 1–10 on the focused monitor: slot 3 might mean Hyprland workspace 3 or 13, depending on its persisted block. The planner reports the expected absolute ID and refuses missing/inconsistent mappings, competing absolute/relative bindings, guest workspaces and targets on another monitor. The monitor-block file is only read; display identities are not printed.
+Discovery and plan do not dispatch a desktop action. The installed Omarchy helper may use its own local binding cache and inspect the user's configured Lua; OmaSky does not modify configuration or store binding metadata. Recognized numeric workspace-focus and exact directional window-focus actions are listed with their discovered chords. Other records are counted without exposing their arguments. Current Omarchy bindings use slots 1–10 on the focused monitor: slot 3 might mean Hyprland workspace 3 or 13, depending on its persisted block. The planner reports the expected absolute ID and refuses missing/inconsistent mappings, competing absolute/relative bindings, guest workspaces and targets on another monitor. The monitor-block file is only read; display identities are not printed.
 
-The separately named `apply workspace ID` command is an explicit single-action mutation, not a dry run. Do not run it on a personal desktop until the code is reviewed and the real-session test is authorized; choose a disposable workspace. It is not a general shortcut or shell runner. If the target is unsupported or state changes, it fails closed. Unverified outcomes are never retried automatically.
+For M1A, use `plan window left|right|up|down` with the direction appropriate to the current layout. It requires exactly two mapped, visible, input-accepting, ungrouped ordinary tiled windows on the same regular workspace and focused monitor, with non-overlapping rectangles separated in the requested direction and positive overlap on the perpendicular axis. Special overlays, fullscreen, hidden, floating, pinned and swallowed windows, unsupported layouts (only dwindle and master are supported; live acceptance covers dwindle only), and malformed or inconsistent state are rejected. The planner uses local filtered compositor metadata, and window identities and geometry never appear in CLI output. Unsupported configurations, malformed compositor responses and unavailable helpers have distinct diagnostics. Ordinary unpinned clients on inactive regular workspaces do not count towards the two-window limit, even if Hyprland reports them as visible.
+
+The separately named `apply workspace ID` or `apply window DIRECTION` command is an explicit single-action mutation. Do not run it on a personal desktop until the code is reviewed and the real-session test is authorized; choose disposable targets. It is not a general shortcut or shell runner. Window apply creates a fresh plan, rechecks the matching bindings and both windows, dispatches once and verifies the exact expected active window and unchanged topology. If the target is unsupported or state changes, it fails closed. Unverified outcomes are never retried automatically.
 
 ## Direction
 
