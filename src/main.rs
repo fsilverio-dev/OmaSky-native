@@ -1,3 +1,4 @@
+use omasky::lifecycle::{self, Execution};
 use omasky::omarchy::Omarchy;
 use omasky::runtime::{
     Backend, Direction, Outcome, Result, Snapshot, WorkspaceId, WorkspaceSlot, apply, apply_move,
@@ -9,6 +10,8 @@ const HELP: &str = "OmaSky — native action runtime (experimental)
 
 Usage:
   omasky doctor
+  omasky status
+  omasky stop
   omasky bindings
   omasky state
   omasky plan workspace ID
@@ -68,6 +71,8 @@ fn run(args: &[String]) -> Result<()> {
             }
             println!("Discovery ready (no desktop action dispatched).");
         }
+        [command] if command == "status" => lifecycle::status()?,
+        [command] if command == "stop" => lifecycle::stop()?,
         [command] if command == "state" => {
             print_state(&Omarchy::connect()?.snapshot()?);
         }
@@ -109,8 +114,10 @@ fn run(args: &[String]) -> Result<()> {
         }
         [command, action, target] if command == "apply" && action == "workspace" => {
             let id: WorkspaceId = target.parse()?;
-            match apply(&Omarchy::connect()?, id)? {
-                Outcome::AlreadyFocused(actual) => println!("Already on workspace {actual}; no action sent."),
+            match Execution::run(|execution| apply(&Omarchy::for_execution(execution)?, id))? {
+                Outcome::AlreadyFocused(actual) => {
+                    println!("Already on workspace {actual}; no action sent.")
+                }
                 Outcome::Verified(actual) => println!("Verified active workspace: {actual}"),
             }
         }
@@ -126,7 +133,9 @@ fn run(args: &[String]) -> Result<()> {
         }
         [command, action, target] if command == "apply" && action == "window" => {
             let direction: Direction = target.parse()?;
-            apply_window(&Omarchy::connect()?, direction)?;
+            Execution::run(|execution| {
+                apply_window(&Omarchy::for_execution(execution)?, direction)
+            })?;
             println!("Verified active window: {direction} tiled neighbour");
         }
         [command, action, window, workspace, target]
@@ -157,7 +166,8 @@ fn run(args: &[String]) -> Result<()> {
                 && workspace == "workspace" =>
         {
             let slot: WorkspaceSlot = target.parse()?;
-            let actual = apply_move(&Omarchy::connect()?, slot)?;
+            let actual =
+                Execution::run(|execution| apply_move(&Omarchy::for_execution(execution)?, slot))?;
             println!("Verified moved window active on workspace: {actual}");
         }
         _ => return Err("unsupported command; see --help"),
@@ -167,7 +177,7 @@ fn run(args: &[String]) -> Result<()> {
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    match run(&args) {
+    match lifecycle::prepare_supervision().and_then(|()| run(&args)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("OmaSky: {error}");

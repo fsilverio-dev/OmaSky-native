@@ -3,8 +3,9 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -21,6 +22,8 @@ impl Fixture {
         ));
         fs::create_dir(&root).unwrap();
         let fixture = Self { root };
+        fs::create_dir(fixture.path("runtime")).unwrap();
+        fs::set_permissions(fixture.path("runtime"), fs::Permissions::from_mode(0o700)).unwrap();
         fixture.write("workspace", "1\n");
         fixture.write("monitor", "eDP-1\n");
         fs::create_dir_all(fixture.path("state/omarchy/monitors")).unwrap();
@@ -94,19 +97,32 @@ esac
         fs::set_permissions(self.path(name), fs::Permissions::from_mode(0o700)).unwrap();
     }
 
-    fn run(&self, args: &[&str]) -> Output {
+    fn command(&self, args: &[&str]) -> Command {
         let mut paths = vec![self.root.clone()];
         if let Some(path) = std::env::var_os("PATH") {
             paths.extend(std::env::split_paths(&path));
         }
-        Command::new(env!("CARGO_BIN_EXE_omasky"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_omasky"));
+        command
             .args(args)
             .env("PATH", std::env::join_paths(paths).unwrap())
             .env("WAYLAND_DISPLAY", "fixture")
             .env("HYPRLAND_INSTANCE_SIGNATURE", "fixture")
             .env("FIXTURE", &self.root)
             .env("XDG_STATE_HOME", self.path("state"))
-            .output()
+            .env("XDG_RUNTIME_DIR", self.path("runtime"));
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn spawn(&self, args: &[&str]) -> Child {
+        self.command(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap()
     }
 
@@ -1076,4 +1092,440 @@ fn move_rejects_unreviewed_versions_and_destination_active_elsewhere() {
     );
     assert!(!fixture.run(APPLY_MOVE).status.success());
     assert_eq!(fixture.dispatches(), "");
+}
+
+const APPLY_LIFECYCLE: &[&str] = &["apply", "workspace", "3"];
+
+fn lifecycle_fixture() -> Fixture {
+    let fixture = Fixture::new();
+    fixture.script(
+        "omarchy-menu-keybindings",
+        r#"#!/bin/sh
+pause() {
+  touch "$FIXTURE/$1"
+  while [ ! -f "$FIXTURE/release" ]; do sleep 0.02; done
+}
+case "$1" in
+  --records)
+    if [ -f "$FIXTURE/pause-records" ]; then pause entered-records; fi
+    printf '%s\t%s\t%s\n' 'ALT + F3 → fixture label' lua 'hl.dsp.focus({ workspace = "3" })'
+    ;;
+  --dispatch)
+    [ "$#" -eq 3 ] && [ "$2" = lua ] && [ "$3" = 'hl.dsp.focus({ workspace = "3" })' ] || exit 3
+    printf '%s\n' "$3" >> "$FIXTURE/dispatches"
+    if [ -f "$FIXTURE/pause-dispatch" ]; then pause entered-dispatch; fi
+    printf '3\n' > "$FIXTURE/workspace"
+    printf 'ok\n'
+    ;;
+  *) exit 2 ;;
+esac
+"#,
+    );
+    fixture.script(
+        "hyprctl",
+        r#"#!/bin/sh
+case "$1 $2" in
+  "-j activeworkspace")
+    printf '{"id":%s,"monitor":"eDP-1"}\n' "$(cat "$FIXTURE/workspace")"
+    ;;
+  "-j activewindow")
+    if [ -f "$FIXTURE/pause-validation" ] && [ -f "$FIXTURE/first-window" ]; then
+      touch "$FIXTURE/entered-validation"
+      while [ ! -f "$FIXTURE/release" ]; do sleep 0.02; done
+    fi
+    touch "$FIXTURE/first-window"
+    if [ -f "$FIXTURE/pause-verify" ] && [ -f "$FIXTURE/dispatches" ]; then
+      touch "$FIXTURE/entered-verify"
+      while [ ! -f "$FIXTURE/release" ]; do sleep 0.02; done
+    fi
+    printf '{"address":"0x10","workspace":{"id":%s}}\n' "$(cat "$FIXTURE/workspace")"
+    ;;
+  *) exit 2 ;;
+esac
+"#,
+    );
+    fixture
+}
+
+fn wait_marker(fixture: &Fixture, marker: &str, child: &mut Child) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fixture.path(marker).exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "action exited before {marker}"
+        );
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("timed out waiting for {marker}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn wait_action(mut child: Child, limit: Duration) -> Output {
+    let deadline = Instant::now() + limit;
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("action did not exit within test limit");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    child.wait_with_output().unwrap()
+}
+
+fn check_status(fixture: &Fixture, phase: &str, held: bool) {
+    let output = fixture.run(&["status"]);
+    assert!(output.status.success(), "{output:?}");
+    let output = stdout(&output);
+    assert!(
+        output.contains(&format!("Execution: {phase}\n")),
+        "{output}"
+    );
+    assert!(
+        output.contains(if held {
+            "Single-flight: held"
+        } else {
+            "Single-flight: available"
+        }),
+        "{output}"
+    );
+}
+
+fn wait_available(fixture: &Fixture) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let output = fixture.run(&["status"]);
+        assert!(output.status.success(), "{output:?}");
+        if stdout(&output).contains("Single-flight: available") {
+            return;
+        }
+        assert!(Instant::now() < deadline, "lease stayed held");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn lifecycle_single_flight_rejects_all_other_apply_routes_and_leaves_discovery_available() {
+    let fixture = lifecycle_fixture();
+    fixture.write("pause-records", "");
+    let mut active = fixture.spawn(APPLY_LIFECYCLE);
+    wait_marker(&fixture, "entered-records", &mut active);
+    check_status(&fixture, "planning", true);
+    for args in [
+        APPLY_LIFECYCLE,
+        &["apply", "window", "right"],
+        &["apply", "move", "window", "workspace", "4"],
+    ] {
+        let output = fixture.run(args);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("another OmaSky action"));
+    }
+    assert!(fixture.run(&["state"]).status.success());
+    let stop = fixture.run(&["stop"]);
+    assert!(stop.status.success());
+    assert!(stdout(&stop).contains("before dispatch"));
+    let result = wait_action(active, Duration::from_secs(3));
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("stopped before dispatch"));
+    assert_eq!(fixture.dispatches(), "");
+    wait_available(&fixture);
+    check_status(&fixture, "stopped-before-dispatch", false);
+    fs::remove_file(fixture.path("pause-records")).unwrap();
+    assert!(fixture.run(APPLY_LIFECYCLE).status.success());
+    check_status(&fixture, "verified", false);
+}
+
+#[test]
+fn lifecycle_stop_boundary_and_postcommit_measurements() {
+    let mut observations = Vec::new();
+    for (flag, marker, phase, committed) in [
+        ("pause-records", "entered-records", "planning", false),
+        ("pause-validation", "entered-validation", "planning", false),
+        (
+            "pause-dispatch",
+            "entered-dispatch",
+            "dispatch-committed",
+            true,
+        ),
+        ("pause-verify", "entered-verify", "verifying", true),
+    ] {
+        for _ in 0..3 {
+            let fixture = lifecycle_fixture();
+            fixture.write(flag, "");
+            let mut active = fixture.spawn(APPLY_LIFECYCLE);
+            wait_marker(&fixture, marker, &mut active);
+            check_status(&fixture, phase, true);
+            let start = Instant::now();
+            let ack = fixture.run(&["stop"]);
+            let ack_time = start.elapsed();
+            assert!(ack.status.success(), "{ack:?}");
+            assert!(stdout(&ack).contains(if committed {
+                "after dispatch commitment"
+            } else {
+                "before dispatch"
+            }));
+            let result = wait_action(active, Duration::from_secs(3));
+            let exit_time = start.elapsed();
+            assert!(!result.status.success());
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains(if committed {
+                    "unverified"
+                } else {
+                    "stopped before dispatch"
+                })
+            );
+            assert_eq!(fixture.dispatches().lines().count(), usize::from(committed));
+            wait_available(&fixture);
+            check_status(
+                &fixture,
+                if committed {
+                    "potentially-delivered-unverified"
+                } else {
+                    "stopped-before-dispatch"
+                },
+                false,
+            );
+            observations.push((flag, ack_time.as_micros(), exit_time.as_micros()));
+        }
+    }
+    for (phase, ack, cancel) in observations {
+        println!("lifecycle_measurement {phase} stop_ack_us={ack} action_exit_us={cancel}");
+    }
+}
+
+#[test]
+fn lifecycle_dispatch_boundary_race_has_one_linearized_outcome() {
+    for _ in 0..5 {
+        let fixture = lifecycle_fixture();
+        fixture.write("pause-validation", "");
+        fixture.write("pause-dispatch", "");
+        let mut active = fixture.spawn(APPLY_LIFECYCLE);
+        wait_marker(&fixture, "entered-validation", &mut active);
+        // Release final validation while an independent process requests Stop.
+        // Either gate ordering is valid. A precommit acknowledgement must
+        // prohibit dispatch; a postcommit acknowledgement must never claim it.
+        let stop = fixture.spawn(&["stop"]);
+        fixture.write("release", "");
+        let ack = wait_action(stop, Duration::from_secs(3));
+        assert!(ack.status.success(), "{ack:?}");
+        let action = wait_action(active, Duration::from_secs(3));
+        let count = fixture.dispatches().lines().count();
+        assert!(count <= 1);
+        if stdout(&ack).contains("before dispatch") {
+            assert_eq!(count, 0);
+            assert!(!action.status.success());
+        } else if stdout(&ack).contains("after dispatch commitment") {
+            assert!(count <= 1);
+        } else {
+            assert!(stdout(&ack).contains("No cancellable action"));
+        }
+        wait_available(&fixture);
+    }
+}
+
+#[test]
+fn lifecycle_crash_keeps_lease_until_bounded_child_exits_and_recovers_stale_state() {
+    for (flag, marker, phase, recovered) in [
+        (
+            "pause-records",
+            "entered-records",
+            "planning",
+            "interrupted-before-dispatch",
+        ),
+        (
+            "pause-dispatch",
+            "entered-dispatch",
+            "dispatch-committed",
+            "potentially-delivered-unverified",
+        ),
+    ] {
+        let fixture = lifecycle_fixture();
+        fixture.write(flag, "");
+        let mut active = fixture.spawn(APPLY_LIFECYCLE);
+        wait_marker(&fixture, marker, &mut active);
+        active.kill().unwrap();
+        let _ = active.wait().unwrap();
+        // Inherited lease stays held by the already-started bounded helper.
+        check_status(&fixture, phase, true);
+        let other = fixture.run(APPLY_LIFECYCLE);
+        assert!(!other.status.success());
+        assert!(String::from_utf8_lossy(&other.stderr).contains("another OmaSky action"));
+        fixture.write("release", "");
+        wait_available(&fixture);
+        check_status(&fixture, recovered, false);
+        assert_eq!(
+            fixture.dispatches().lines().count(),
+            usize::from(flag == "pause-dispatch")
+        );
+        fs::remove_file(fixture.path(flag)).unwrap();
+        assert!(fixture.run(APPLY_LIFECYCLE).status.success());
+    }
+}
+
+#[test]
+fn lifecycle_malformed_state_and_session_isolation_fail_closed() {
+    let fixture = lifecycle_fixture();
+    fixture.write("pause-records", "");
+    let mut active = fixture.spawn(APPLY_LIFECYCLE);
+    wait_marker(&fixture, "entered-records", &mut active);
+
+    let other = lifecycle_fixture();
+    let output = other
+        .command(&["stop"])
+        .env("XDG_RUNTIME_DIR", fixture.path("runtime"))
+        .env("HYPRLAND_INSTANCE_SIGNATURE", "other-session")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(stdout(&output).contains("No cancellable action"));
+    check_status(&fixture, "planning", true);
+    let output = other
+        .command(APPLY_LIFECYCLE)
+        .env("XDG_RUNTIME_DIR", fixture.path("runtime"))
+        .env("HYPRLAND_INSTANCE_SIGNATURE", "other-session")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    assert!(fixture.run(&["stop"]).status.success());
+    assert!(!wait_action(active, Duration::from_secs(3)).status.success());
+    wait_available(&fixture);
+    let state = fixture.path("runtime/omasky-fixture/state");
+    fs::write(&state, "unrecognized sensitive fixture state\n").unwrap();
+    for args in [APPLY_LIFECYCLE, &["status"], &["stop"]] {
+        let output = fixture.run(args);
+        assert!(!output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("sensitive fixture"));
+    }
+    assert_eq!(fixture.dispatches(), "");
+    fs::remove_file(&state).unwrap();
+    let outside = fixture.path("outside");
+    fs::write(&outside, "fixture other file").unwrap();
+    std::os::unix::fs::symlink(&outside, &state).unwrap();
+    assert!(!fixture.run(&["stop"]).status.success());
+    assert_eq!(fs::read_to_string(outside).unwrap(), "fixture other file");
+}
+
+#[test]
+fn lifecycle_hung_compositor_query_is_bounded_without_stop() {
+    let fixture = lifecycle_fixture();
+    fixture.script(
+        "hyprctl",
+        "#!/bin/sh\ntouch \"$FIXTURE/entered-hung\"\nwhile :; do sleep 1; done\n",
+    );
+    let start = Instant::now();
+    let mut active = fixture.spawn(APPLY_LIFECYCLE);
+    wait_marker(&fixture, "entered-hung", &mut active);
+    let result = wait_action(active, Duration::from_secs(10));
+    assert!(!result.status.success());
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(fixture.dispatches(), "");
+    wait_available(&fixture);
+    check_status(&fixture, "failed-before-dispatch", false);
+}
+
+#[test]
+fn lifecycle_stop_remains_accessible_after_owner_crashes_with_committed_helper() {
+    let fixture = lifecycle_fixture();
+    fixture.write("pause-dispatch", "");
+    let mut active = fixture.spawn(APPLY_LIFECYCLE);
+    wait_marker(&fixture, "entered-dispatch", &mut active);
+    active.kill().unwrap();
+    active.wait().unwrap();
+
+    let output = fixture.run(&["stop"]);
+    assert!(output.status.success());
+    assert!(stdout(&output).contains("after dispatch commitment"));
+    assert!(stdout(&output).contains("may have been delivered"));
+    check_status(&fixture, "stop-requested-after-commit", true);
+    assert!(!fixture.run(APPLY_LIFECYCLE).status.success());
+
+    // With the original controller dead, the already-issued bounded helper
+    // can still deliver its action. Stop must not claim to have prevented it.
+    fixture.write("release", "");
+    wait_available(&fixture);
+    check_status(&fixture, "potentially-delivered-unverified", false);
+    assert_eq!(fixture.dispatches().lines().count(), 1);
+    assert_eq!(
+        fs::read_to_string(fixture.path("workspace"))
+            .unwrap()
+            .trim(),
+        "3"
+    );
+}
+
+#[test]
+fn lifecycle_hung_dispatch_is_bounded_and_never_retried() {
+    let fixture = lifecycle_fixture();
+    fixture.write("pause-dispatch", "");
+    let start = Instant::now();
+    let mut active = fixture.spawn(APPLY_LIFECYCLE);
+    wait_marker(&fixture, "entered-dispatch", &mut active);
+    let result = wait_action(active, Duration::from_secs(10));
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("unverified"));
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(fixture.dispatches().lines().count(), 1);
+    wait_available(&fixture);
+    check_status(&fixture, "potentially-delivered-unverified", false);
+}
+
+#[test]
+fn lifecycle_idle_no_action_and_unsafe_runtime_directory() {
+    let fixture = lifecycle_fixture();
+    check_status(&fixture, "idle", false);
+    let idle = fixture.run(&["stop"]);
+    assert!(idle.status.success());
+    assert!(stdout(&idle).contains("No cancellable action"));
+    fixture.write("workspace", "3\n");
+    assert!(fixture.run(APPLY_LIFECYCLE).status.success());
+    check_status(&fixture, "complete-without-dispatch", false);
+    assert_eq!(fixture.dispatches(), "");
+
+    fs::set_permissions(fixture.path("runtime"), fs::Permissions::from_mode(0o755)).unwrap();
+    for args in [APPLY_LIFECYCLE, &["status"], &["stop"]] {
+        let result = fixture.run(args);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("unsafe runtime directory"));
+    }
+    assert!(fixture.run(&["plan", "workspace", "3"]).status.success());
+    assert_eq!(fixture.dispatches(), "");
+}
+
+#[test]
+fn lifecycle_supervision_restores_wait_semantics_and_preserves_unrelated_processes() {
+    let fixture = lifecycle_fixture();
+    let original = fixture.command(APPLY_LIFECYCLE);
+    let mut wrapped = Command::new("sh");
+    wrapped
+        .args(["-c", "trap '' CHLD; exec \"$@\"", "fixture"])
+        .arg(original.get_program())
+        .args(original.get_args())
+        .envs(
+            original
+                .get_envs()
+                .filter_map(|(key, value)| value.map(|value| (key, value))),
+        );
+    let result = wrapped.output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    check_status(&fixture, "verified", false);
+
+    let fixture = lifecycle_fixture();
+    fixture.write("pause-dispatch", "");
+    let mut unrelated = Command::new("sleep").arg("10").spawn().unwrap();
+    let mut active = fixture.spawn(APPLY_LIFECYCLE);
+    wait_marker(&fixture, "entered-dispatch", &mut active);
+    let stop = fixture.run(&["stop"]);
+    let action = wait_action(active, Duration::from_secs(3));
+    let still_running = unrelated.try_wait().unwrap().is_none();
+    if still_running {
+        unrelated.kill().unwrap();
+        unrelated.wait().unwrap();
+    }
+    assert!(stop.status.success());
+    assert!(!action.status.success());
+    assert!(still_running, "Stop terminated an unrelated process");
 }

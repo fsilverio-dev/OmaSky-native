@@ -8,7 +8,7 @@ OmaSky is an independent open-source project for Omarchy on Arch Linux with Hypr
 
 ## Status
 
-**M0, M1A and M1B accepted on Arch Linux, Omarchy and Hyprland 0.57.2; no release.** M1A real-session acceptance on the maintainer’s ThinkPad confirmed 259 discovered binding records, ten workspace slots, four directional bindings, rejection of a three-window topology, and verified planning and execution in all four directions with two disposable tiled terminals on workspace 3 using dwindle. See [acceptance details](docs/architecture.md#acceptance). M1B real-session acceptance on Omarchy 4.6.1-1 confirmed read-only movement planning, recognition of the native SUPER SHIFT + 4 and SUPER SHIFT + 3 bindings, and verified move-and-follow from workspace 3 to 4 and back. Occupied-destination rejection has synthetic coverage; multi-monitor and silent movement remain outside live acceptance. There is no GUI, model integration, clipboard access, background daemon, microphone or screen capture yet.
+**M0, M1A and M1B accepted on Arch Linux, Omarchy and Hyprland 0.57.2; no release.** M1A real-session acceptance on the maintainer’s ThinkPad confirmed 259 discovered binding records, ten workspace slots, four directional bindings, rejection of a three-window topology, and verified planning and execution in all four directions with two disposable tiled terminals on workspace 3 using dwindle. See [acceptance details](docs/architecture.md#acceptance). M1B real-session acceptance on Omarchy 4.6.1-1 confirmed read-only movement planning, recognition of the native SUPER SHIFT + 4 and SUPER SHIFT + 3 bindings, and verified move-and-follow from workspace 3 to 4 and back. Occupied-destination rejection has synthetic coverage; multi-monitor and silent movement remain outside live acceptance. M1C.1 passed maintainer real-session acceptance for workspace navigation, window movement 3 → 4 → 3, status reporting, idle Stop, independent pre-dispatch cancellation and lease release. See [M1C.1 acceptance details](docs/architecture.md#m1c1-maintainer-approved-real-session-acceptance). Postcommit Stop, contention, hung helpers and crash recovery remain synthetic coverage. There is no GUI, model integration, clipboard access, background daemon, microphone or screen capture yet.
 
 The runtime intentionally starts with no third-party Rust crates. On a live Omarchy desktop it expects the user-installed `omarchy-menu-keybindings`, `hyprctl`, `jq` and GNU `timeout` helpers. Rust 1.85 or newer and Cargo are needed for source builds. Run as a normal user; do not use sudo to launch OmaSky.
 
@@ -44,6 +44,23 @@ For M1A, use `plan window left|right|up|down` with the direction appropriate to 
 M1B supports `plan move window workspace SLOT` and `apply move window workspace SLOT` for Omarchy 4.6.1-1 and the inspected Hyprland 0.57.2 revision. The native action follows the moved window to another slot of the focused monitor and may warp the pointer. The source must be the sole eligible ordinary tiled window on its regular workspace, and the destination must be empty or absent within the same monitor block. The planner refuses same-slot moves, guest workspaces, occupied or foreign-monitor destinations, and the silent/no-follow action. The installed `omarchy-version` helper is used to check the movement capability. Other versions and custom semantics require separate review.
 
 The separately named `apply workspace ID`, `apply window DIRECTION` or `apply move window workspace SLOT` command is an explicit single-action mutation. Do not run it on a personal desktop until the code is reviewed and the real-session test is authorized; choose disposable targets. It is not a general shortcut or shell runner. Window apply creates a fresh plan, rechecks the matching bindings and both windows, dispatches once and verifies the exact expected active window and unchanged topology. Move apply rechecks the source, destination and matching binding, dispatches once and verifies the same source window focused at the expected absolute destination on the same monitor, with the origin now empty or absent. If the target is unsupported or state changes, it fails closed. Unverified outcomes are never retried automatically.
+
+## Execution lifecycle
+
+Every `apply` action acquires one session-scoped execution lease. Overlapping apply requests are rejected without a queue. Discovery, state and plan remain read-only with respect to desktop actions and are available while an apply is active.
+
+From another terminal in the same Hyprland session:
+
+```sh
+./target/release/omasky status
+./target/release/omasky stop
+```
+
+An acknowledgment before dispatch guarantees that the stopped operation cannot begin dispatch. An acknowledgment after dispatch commitment means the native action may already have been delivered. Stop never undoes movement or focus. An unverified outcome ends the operation; inspect actual desktop state before initiating another explicit action.
+
+The controller requires a private `XDG_RUNTIME_DIR` and the compositor session signature. It stores only a bounded phase record and two lock files in a mode-0700 directory under the runtime directory. Private helper supervision is bounded and checks Stop while waiting. An inherited lease prevents a fresh action while an orphaned, already-issued bounded helper is still alive after a controller crash. Do not remove lock files while a lease is held.
+
+M1C.1 does not monitor keyboard or pointer activity, global shortcuts or lock state. Stop must be invoked explicitly. See [execution lifecycle architecture](docs/architecture.md#m1c1-execution-lifecycle) for transitions, crash recovery and measured synthetic Stop latency.
 
 ## Direction
 

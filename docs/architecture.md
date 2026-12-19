@@ -1,4 +1,4 @@
-# Native runtime architecture — M0, M1A and M1B
+# Native runtime architecture — M0, M1A, M1B and M1C.1
 
 ## Decision
 
@@ -9,6 +9,8 @@ Start with an independent Rust CLI rather than migrating the original Electron a
 - `src/runtime.rs`: canonical positive numeric workspace IDs and typed monitor-relative slots, exact metadata recognition, binding catalog, typed plan and explicit single-action execution. The `Backend` interface enables synthetic tests.
 - `src/runtime/window.rs`: typed directional focus, strict geometry selection, ephemeral window snapshots and revalidated single-action execution through the window backend.
 - `src/runtime/movement.rs`: typed monitor-relative move-and-follow plans, source and destination revalidation, exact moved-window postcondition.
+- `src/lifecycle.rs`: session-local ownership, Stop/status and serialized dispatch commitment.
+- `src/supervisor.rs`: bounded, cancellable supervision of fixed helper process groups.
 - `src/omarchy.rs`: live helper adapter. It requires an existing Wayland/Hyprland session, calls only fixed helper commands without a shell, uses GNU `timeout` to bound each call, and queries JSON window/workspace state and reads the existing Omarchy monitor-block state file (no writes). No window title, full JSON, clipboard or screenshot is emitted or stored.
 - `src/main.rs`: CLI with separate discovery/state/plan and explicit apply commands. Error messages are bounded static descriptions, not raw helper stderr.
 - Future Quickshell module: local narrow state/action interface; no direct shell execution from the UI/model. Future provider adapters are optional and must return typed proposals, not command strings.
@@ -19,7 +21,7 @@ Omarchy's current keybinding menu exposes padded chord/description text and tab-
 
 A recognized record authorizes only a typed numeric workspace target, never the raw record argument. If both focus forms match the requested number, the planner refuses to guess. Omarchy's per-monitor slot helper resolves a persistent block of ten workspaces, not the Hyprland monitor ID. OmaSky reads the existing `${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/monitors/workspaces` TSV, matches the active connector, and calculates the expected absolute ID as block × 10 + slot. The map must be present, well formed and consistent with the active workspace. Guest workspaces and targets already on another monitor are refused at M0 because the native helper can reclaim a workspace. The executor reconstructs the exact typed focus expression internally, calls the Omarchy helper directly with separate arguments, requires an `ok` acknowledgement and re-reads the active workspace. For slots the actual absolute ID, focused connector and block must agree with the plan. No shell, synthetic key or automatic retries. An already-focused target is a no-op. The plan and explicit apply command use fresh discovery; apply rechecks the complete relevant snapshot, matching chord set and target locality immediately before dispatch.
 
-The block file is a local Omarchy implementation interface, not a stable public API; older installations without it cannot use the slot route. We do not call the Lua workspace-ID function as a probe because it can write the mapping file. The snapshot is not atomic, and compositor state can change in the interval between the final check and dispatch. The installed helper can cache results. An inconsistent snapshot, changed focus, missing helper, timeout or unverified outcome fails closed. A failed verification cannot undo an action already delivered. There are no queued jobs or automatic follow-on actions. Full event-based cancellation, physical takeover and independent Stop controls are M1 design gates before any multi-step or focus-sensitive input.
+The block file is a local Omarchy implementation interface, not a stable public API; older installations without it cannot use the slot route. We do not call the Lua workspace-ID function as a probe because it can write the mapping file. The snapshot is not atomic, and compositor state can change in the interval between the final check and dispatch. The installed helper can cache results. An inconsistent snapshot, changed focus, missing helper, timeout or unverified outcome fails closed. A failed verification cannot undo an action already delivered. There are no queued jobs or automatic follow-on actions. The M1C.1 controller below adds independent Stop for existing typed actions. Full event-based cancellation and physical takeover remain design gates before multi-step or focus-sensitive input.
 
 ## M1A window focus
 
@@ -47,9 +49,50 @@ Two fresh plans compare the exact source identity and geometry, focused monitor/
 
 The scope assumes stock workspace creation and movement behavior. Custom workspace rules or changed runtime behavior may alter placement or focus; the postcondition detects a divergent outcome after a dispatch. No cross-monitor movement, occupied destination, multiple source windows, silent moves, saved plan tokens, custom binding adaptation or automatic recovery are supported. The separate checks and dispatch remain non-atomic, and ephemeral identities cannot prove lifetime across compositor restarts. M0/M1A remain available through their established paths.
 
+## M1C.1 execution lifecycle
+
+The same controller wraps each CLI apply entry point (workspace focus, directional window focus and window move-and-follow). Existing typed planning, revalidation and postconditions remain in the model-independent runtime. Read-only operations do not acquire the execution lease. The controller uses Rust's standard library with small Linux FFI calls for `flock`, effective UID, descriptor flags and signals; there are no new Rust crates, persistent daemon or installed components. GNU timeout remains the installed helper deadline wrapper. This is an independent implementation informed by the [pinned reference review](research.md#m1c1--execution-lifecycle-reference-review).
+
+### Ownership and state
+
+A validated absolute `XDG_RUNTIME_DIR` must be owned by the effective user and mode 0700. A private per-`HYPRLAND_INSTANCE_SIGNATURE` directory named `omasky-<signature>` contains mode-0600 `owner.lock`, `gate.lock` and at most one small versioned `state` record. The signature is restricted to a bounded safe filename component; ownership and file type/mode are checked with no symlink following on lock/state opens. Status and Stop need that session environment, but no compositor query or responsive helper. The owner flock is nonblocking for apply, held throughout execution and inherited by each bounded helper. The gate flock serializes only short state transactions and the helper spawn boundary; acquisition has a one-second limit. Apply also takes the gate nonblocking, so busy requests are rejected without waiting for the owner or queuing work.
+
+| State | Transition or meaning |
+| --- | --- |
+| `idle` | No prior operation recorded |
+| `planning` | Lease acquired, planning and revalidation in progress |
+| `dispatch-committed` | Commitment recorded under the gate before spawning the native helper |
+| `verifying` | One native dispatch acknowledged and existing postcondition checks running |
+| `stop-requested-before-dispatch` | Stop acquired gate first; future dispatch for this execution is prohibited |
+| `stop-requested-after-commit` | Stop acquired gate after commitment; delivery may already have occurred |
+| `stopped-before-dispatch` | Precommit Stop observed by the owner or recovered after owner/helper exit |
+| `interrupted-before-dispatch` | Stale planning state with the lease released after a crash |
+| `complete-without-dispatch` | Successful native no-op |
+| `verified` | Expected postcondition confirmed |
+| `failed-before-dispatch` | Planning/validation/helper failure before commitment |
+| `potentially-delivered-unverified` | A committed action failed, was stopped before confirmation, or was interrupted by owner loss |
+
+State is atomically replaced under the gate. It contains only enumerated phase text and a format version, with no PIDs, window identity, command payload, chords or private helper output. Status reports phase and whether the owner lease is held. Stop updates only the currently held execution's phase under the same gate. An idle Stop reports no cancellable action. A failed gate acquisition or malformed state is an error, never an acknowledgment. A completed postcondition can still be reported as verified if Stop arrived after verification completed.
+
+### Commitment and supervision
+
+The dispatcher must acquire the gate, observe planning and record commitment before spawning the one native helper with the owner lease inherited. It releases the gate immediately after spawn. A Stop acknowledgment before commitment cannot be followed by a dispatch of the stopped operation. After commitment, Stop acknowledges potential delivery, including when the native helper has been spawned but has yet to reach the compositor. The commitment is conservative across spawn failure or crash. An acknowledged native helper advances to verifying; pre-existing native postcondition checks continue while no Stop has been requested. Stop during an outstanding dispatch or verification cancels further waiting, marks uncertainty if the postcondition was not established, and never attempts reversal.
+
+The standalone CLI restores its own SIGCHLD disposition to default before spawning any children so an inherited ignore disposition cannot auto-reap a group leader. Future clients should use this dedicated CLI process and must not share its child-reaping authority. Each fixed helper runs in its own process group with the inherited lease, GNU timeout and an outer bounded nonblocking supervisor. The supervisor polls cancellation, pipe output and child statuses at 10 ms intervals. Outputs are bounded to 4 MiB; raw compositor JSON remains in the direct hyprctl-to-jq pipe. Query pipelines are supervised together. On Stop or deadline, the owner sends SIGKILL only to its own unreaped child process groups, then polls for reap for up to 250 ms. It never signals a PID obtained from state or user input. The independent Stop CLI records phase without waiting for child cleanup. A kernel-uninterruptible or unusually detached helper may remain alive; the inherited lease keeps another apply blocked while that helper retains it. No delivery prevention or cleanup timing is guaranteed after commitment.
+
+### Crashes, session scope and integration
+
+Kernel flocks are released when all descriptor copies close, including normal exit and process death. If the CLI crashes with a bounded helper alive, the inherited lease prevents a second execution until the helper exits. GNU timeout is retained as a backstop after owner death; a Stop request in that interval remains independently visible but no dead owner can actively cancel the already-started helper. Recovery treats stale planning as interrupted before dispatch and stale commitment/verification as potentially delivered/unverified. A fresh explicit apply may acquire a released lease and build a fresh plan; it is never a replay. The last phase is retained until a new execution or logout. Temporary state left before an atomic rename is discarded under the gate. Malformed or unsafe state/lock files fail closed. Never unlink live lock inodes or forcibly remove the runtime directory while a lease is held. For persistent corruption, inspect the private runtime directory from the session owner after confirming the CLI and its helpers have exited; resetting the runtime state cannot undo any native action.
+
+The compositor signature scopes control independent of workspace or monitor. A new compositor signature has separate state; existing checks still reject inconsistent native snapshots. Session lock, compositor event subscriptions and physical keyboard/pointer takeover are not implemented. This slice does not claim to detect a lock screen or revoke a native action merely because the user moved the pointer. Future Quickshell/AI clients should submit typed actions via the same controller and expose Stop/status independently. Neither an AI worker nor a UI owner may bypass the dispatch gate, and multi-step/clipboard authority still requires a separate reviewed design.
+
+### Synthetic timing
+
+On the development ThinkPad using the debug test binary, the serial test `cargo test --locked --offline --test cli lifecycle_stop_boundary_and_postcommit_measurements -- --nocapture --test-threads=1` ran three samples at each of four deterministic helper barriers (12 total): blocked binding discovery, final validation, committed dispatch, and verification. Stop acknowledgment was measured from invoking the separate Stop CLI through its exit; cancellation latency from the same invocation through apply process exit, including test polling. The measured run reported **0.612–1.400 ms** acknowledgment and **15.790–21.060 ms** apply exit. These are local fake-helper results, not an upper bound, compositor action latency or human-input takeover benchmark. Concurrent tests cover overlap, boundary races, Stop before/after commit, hung queries and dispatches, corrupt state, session isolation, crash recovery, inherited leases, inherited SIGCHLD behavior and unrelated process survival. No real desktop action was dispatched during development.
+
 ## Data and permissions
 
-No privileged install, persistent process, OmaSky data writes, screen capture, microphone, clipboard reads, model connection, telemetry or network request is part of the executable. The adapter runs the user's installed tools with ordinary user privileges. Omarchy's own binding helper can inspect local Lua configuration and maintain its own cache. Do not run the CLI against unreviewed system helpers or untrusted user configuration.
+No privileged install, persistent process, screen capture, microphone, clipboard reads, model connection, telemetry or network request is part of the executable. M1C.1 writes only the private session-local lifecycle state and lock files described above. The adapter runs the user's installed tools with ordinary user privileges. Omarchy's own binding helper can inspect local Lua configuration and maintain its own cache. Do not run the CLI against unreviewed system helpers or untrusted user configuration.
 
 ## Acceptance
 
@@ -83,7 +126,30 @@ The maintainer verified implementation commit [`c294c93856638cc3c1812d1d465fca63
 | Forward move-and-follow | Verified workspace 3 → workspace 4 |
 | Return move-and-follow | Verified workspace 4 → workspace 3 |
 
-During development, live read-only discovery recognized ten move-and-follow slots and the planner correctly refused the active three-window workspace. Synthetic tests cover empty and absent destinations, occupied and foreign-monitor destination rejection, unsupported configurations, changed state or bindings, and failed postconditions. The maintainer's live acceptance confirms the round-trip move-and-follow path; the specific empty-versus-absent destination cases were not separately recorded. Occupied-destination rejection has synthetic coverage only; multi-monitor movement and silent movement remain unsupported and were not live-tested. The existing version gate, explicit single-action consent, sole-source eligibility, same-monitor destination checks, and stopping on any unverified result remain applicable. M1C and release review remain pending.
+During development, live read-only discovery recognized ten move-and-follow slots and the planner correctly refused the active three-window workspace. Synthetic tests cover empty and absent destinations, occupied and foreign-monitor destination rejection, unsupported configurations, changed state or bindings, and failed postconditions. The maintainer's live acceptance confirms the round-trip move-and-follow path; the specific empty-versus-absent destination cases were not separately recorded. Occupied-destination rejection has synthetic coverage only; multi-monitor movement and silent movement remain unsupported and were not live-tested. The existing version gate, explicit single-action consent, sole-source eligibility, same-monitor destination checks, and stopping on any unverified result remain applicable. Broader M1C capabilities and release review remain pending.
+
+### M1C.1 maintainer-approved real-session acceptance
+
+The maintainer verified implementation commit [`2176f217561a09fa3689894ce644370478f5a03f`](https://github.com/fsilverio-dev/OmaSky-native/commit/2176f217561a09fa3689894ce644370478f5a03f) ([issue #10](https://github.com/fsilverio-dev/OmaSky-native/issues/10), [PR #11](https://github.com/fsilverio-dev/OmaSky-native/pull/11)).
+
+| Check | Maintainer-observed result |
+| --- | --- |
+| Workspace navigation | Passed |
+| Window move-and-follow | Workspace 3 → 4 → 3 |
+| Status reporting and idle Stop | Passed |
+| Independent pre-dispatch cancellation | Acknowledged, stopped before dispatch |
+| Lease recovery | Single-flight available after cancellation |
+
+Observed cancellation and status output:
+
+```text
+Stop acknowledged before dispatch; no dispatch may start for this action.
+OmaSky: stopped before dispatch
+Execution: stopped-before-dispatch
+Single-flight: available
+```
+
+Directional window focus under the lifecycle controller, overlapping applies, dispatch-boundary races, postcommit Stop, hung helpers, crashes, malformed state, session isolation and unrelated-process survival retain synthetic coverage. The maintainer did not report separate live validation of these cases or live latency measurements. The synthetic timing results above retain their original scope. Stop cannot undo a delivered action. Physical takeover, session-lock integration, clipboard and multi-step execution remain deferred.
 
 ## Interface references
 
