@@ -29,6 +29,18 @@ Implement verified workspace/window focus, window movement and live keybinding d
 
 M1A covers four typed directional native focus actions in a two-window tiled configuration. M1B introduces window-to-workspace movement and related refinements. M1C introduces runtime lifecycle, independent Stop and the focus-sensitive Universal copy/paste design. M1A passed maintainer-approved real-session acceptance on Arch Linux, Omarchy and Hyprland 0.57.2 at commit `2c80ceaa321d05f94f6839ea2d7b3cfe27699549`. The session confirmed 259 discovered records, ten workspace slots, four directional bindings, correct three-window rejection and verified planning and execution in all four directions with two disposable tiled terminals on workspace 3 using dwindle. See [acceptance details](docs/architecture.md#acceptance). M1B and M1C remain planned.
 
+### Native-first compatibility and progressive personalization
+
+Prioritize the stock Omarchy experience on a clean installation. Build a versioned capability registry by action family (navigation, window movement, app launching, monitors, clipboard, media, capture, settings and restricted session/power actions). Discovery is not execution authorization: each supported action needs typed semantics, risk classification, validation and appropriate postconditions. Full catalogue coverage is not a prerequisite for voice or v1.
+
+For each supported Omarchy release, pin upstream reference revisions, compare effective binding records against the native baseline, run offline regression tests and perform clean-session acceptance before claiming compatibility. Unknown or changed semantics remain unavailable to OmaSky until validated; do not assume a matching chord or description implies matching behavior.
+
+Later, inspect personal overrides (including the installed version's bindings.lua and any included configuration) read-only at installation/startup and reconcile with effective bindings. Never disable, rewrite or independently evaluate user configuration. Exact semantic remaps may retain existing support; changed or unknown actions remain disabled within OmaSky only. Custom actions require typed supported semantics and appropriate consent; approval alone does not authorize arbitrary shell or Lua.
+
+For application requests such as "open OpenCode", prefer the installed desktop application catalogue used by the launcher over simulated Super+Space typing. Resolve ambiguous matches with the user. Offer to remember an intent-to-application association locally after confirmation, optionally noting an existing verified shortcut. Store stable application identity and validated action rather than arbitrary command text. Revalidate on configuration/application changes, allow revocation and request renewed approval when semantics change. Keep preferences local and avoid unnecessary inference.
+
+This is an approved architectural direction, not an implemented registry or personalization feature. Extend incrementally alongside native action milestones; defer custom adaptation until the stock baseline is reliable.
+
 ## M2 — Omarchy appearance
 
 Discover the installed Quickshell interfaces and current theme mechanism. Provide lightweight, themed text entry and control without a persistent always-on-top window. Terminal operation stays independent. Preserve permission/denial/review/Stop states and test theme changes, fractional scaling and focus.
