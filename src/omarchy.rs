@@ -91,6 +91,39 @@ impl Omarchy {
         String::from_utf8(output.stdout).map_err(|_| "helper output was not UTF-8")
     }
 
+    // jq filters use explicit halt_error codes for recognized but unsupported
+    // desktop states. Other jq errors are classified without echoing stderr.
+    fn query_error(query: &str, code: Option<i32>) -> &'static str {
+        match code {
+            Some(20) => {
+                "unsupported active workspace: window navigation requires exactly two windows"
+            }
+            Some(21) => "unsupported active workspace: expected a regular workspace",
+            Some(22) => "unsupported active workspace: fullscreen window present",
+            Some(23) => "unsupported active workspace layout: expected dwindle or master",
+            Some(24) => {
+                "unsupported focused monitor: expected one focused, enabled, powered-on, non-mirrored monitor without a special workspace"
+            }
+            Some(25) => {
+                "unsupported client topology: expected two local windows and no interfering clients"
+            }
+            Some(26) => {
+                "unsupported tiled window: check workspace and monitor membership, mapping, visibility, input, floating, pinning, fullscreen, grouping and swallowing"
+            }
+            Some(27) => "unsupported active window: no window focused",
+            Some(3) => "invalid jq filter expression",
+            Some(2) => "jq invocation or system error",
+            _ => match query {
+                "activeworkspace" => "malformed activeworkspace compositor response",
+                "monitors" => "malformed monitors compositor response",
+                "clients" => "malformed clients compositor response",
+                "activewindow" => "malformed activewindow compositor response",
+                "workspaces" => "malformed workspaces compositor response",
+                _ => "malformed compositor response",
+            },
+        }
+    }
+
     /// Filter only required fields via jq. Never output or store window titles,
     /// process metadata, compositor logs or full JSON.
     fn query(query: &str, filter: &str) -> Result<String> {
@@ -98,19 +131,48 @@ impl Omarchy {
             .args(["-j", query])
             .stdout(Stdio::piped())
             .spawn()
-            .map_err(|_| "cannot start bounded hyprctl query")?;
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    "GNU timeout helper unavailable"
+                } else {
+                    "cannot start bounded hyprctl query"
+                }
+            })?;
         let stream = compositor.stdout.take().ok_or("query pipe unavailable")?;
         let filtered = Self::bounded("6s", "jq")
             .args(["-er", filter])
             .stdin(Stdio::from(stream))
             .output();
         let status = compositor.wait().map_err(|_| "hyprctl query wait failed")?;
-        if !status.success() {
-            return Err("hyprctl query failed or timed out");
+        let output = filtered.map_err(|_| "cannot start bounded jq query")?;
+        // A missing jq may cause the upstream pipe to close prematurely.
+        // Classify its launcher failure before interpreting hyprctl's status.
+        match output.status.code() {
+            Some(127) => return Err("jq helper unavailable"),
+            Some(126) => return Err("jq helper could not be executed"),
+            Some(125) => return Err("GNU timeout failed while running jq"),
+            Some(124 | 137) => return Err("jq query timed out"),
+            _ => {}
         }
-        let output = filtered.map_err(|_| "cannot run jq")?;
-        let result = Self::checked(output, "invalid compositor response or jq unavailable")?;
-        Ok(result.trim_end_matches('\n').to_owned())
+        if !status.success() {
+            return Err(match status.code() {
+                Some(127) => "hyprctl helper unavailable",
+                Some(126) => "hyprctl helper could not be executed",
+                Some(125) => "GNU timeout failed while running hyprctl",
+                Some(124 | 137) => "hyprctl query timed out",
+                _ => "hyprctl query failed",
+            });
+        }
+        if !output.status.success() {
+            return Err(Self::query_error(query, output.status.code()));
+        }
+        let result =
+            String::from_utf8(output.stdout).map_err(|_| Self::query_error(query, None))?;
+        let result = result.trim_end_matches('\n');
+        if result.is_empty() {
+            return Err(Self::query_error(query, None));
+        }
+        Ok(result.to_owned())
     }
     // Called exclusively with a reconstructed typed focus expression.
     fn dispatch_expression(expression: &str) -> Result<()> {
@@ -191,18 +253,30 @@ impl Backend for Omarchy {
 // required property must be present; jq comparisons reject missing values.
 // Only the ephemeral identity and rectangle leave jq.
 const TILED_WINDOW: &str = r#"
+    def integer: type == "number" and floor == .;
+    def valid_membership:
+      type == "object" and (.workspace | type == "object")
+      and (.workspace.id | integer) and (.workspace.type | type == "string")
+      and (.monitor | integer) and (.visible | type == "boolean")
+      and (.pinned | type == "boolean");
     def tiled_row($workspace; $monitor):
-      if type == "object" and (.address | type == "string")
-        and .workspace.id == $workspace and .workspace.type == "normal"
+      if (valid_membership
+        and (.address | type == "string")
+        and ([.mapped, .hidden, .acceptsInput, .floating, .pinFullscreened]
+          | all(.[]; type == "boolean"))
+        and (.fullscreen | integer) and (.fullscreenClient | integer)
+        and (.grouped | type == "array") and (.swallowing | type == "string")
+        and (.at | type == "array" and length == 2 and all(.[]; integer))
+        and (.size | type == "array" and length == 2 and all(.[]; integer))) | not
+      then error("malformed client")
+      elif .workspace.id == $workspace and .workspace.type == "normal"
         and .monitor == $monitor and .mapped == true and .visible == true
         and .hidden == false and .acceptsInput == true and .floating == false
         and .pinned == false and .pinFullscreened == false
         and .fullscreen == 0 and .fullscreenClient == 0
         and .grouped == [] and .swallowing == "0x0"
-        and (.at | type == "array" and length == 2 and all(.[]; type == "number" and floor == .))
-        and (.size | type == "array" and length == 2 and all(.[]; type == "number" and floor == .))
       then [.address, .workspace.id, .at[], .size[]] | @tsv
-      else error("unsupported tiled window") end;
+      else null | halt_error(26) end;
 "#;
 
 impl WindowBackend for Omarchy {
@@ -210,13 +284,19 @@ impl WindowBackend for Omarchy {
         let workspace_context = Self::query(
             "activeworkspace",
             r#"
-            if type == "object" and .type == "normal"
+            if (type == "object" and (.type | type == "string")
               and (.id | type == "number") and (.monitor | type == "string")
-              and (.monitorID | type == "number") and .windows == 2
-              and .hasfullscreen == false
-              and (.tiledLayout == "dwindle" or .tiledLayout == "master")
-            then [.id, .monitor, .monitorID, .tiledLayout] | @tsv
-            else error("unsupported active workspace") end
+              and (.monitorID | type == "number")
+              and (.windows | type == "number" and floor == . and . >= 0)
+              and (.hasfullscreen | type == "boolean")
+              and (.tiledLayout | type == "string")) | not
+            then error("workspace")
+            elif .type != "normal" then null | halt_error(21)
+            elif .windows != 2 then null | halt_error(20)
+            elif .hasfullscreen then null | halt_error(22)
+            elif .tiledLayout != "dwindle" and .tiledLayout != "master"
+              then null | halt_error(23)
+            else [.id, .monitor, .monitorID, .tiledLayout] | @tsv end
         "#,
         )?;
         let fields: Vec<_> = workspace_context.split('\t').collect();
@@ -237,15 +317,21 @@ impl WindowBackend for Omarchy {
             r#"
             if type == "array" and all(.[]; (.focused | type == "boolean")) then
               [.[] | select(.focused)] |
-              if length == 1 and (.[0] |
+              if length != 1 then null | halt_error(24)
+              elif (.[0] |
+                ([.disabled, .dpmsStatus] | all(.[]; type == "boolean"))
+                and ([.mirrorOf, .activeWorkspace.type, .specialWorkspace.type,
+                  .specialWorkspace.name, .specialWorkspace.address, .name]
+                    | all(.[]; type == "string"))
+                and ([.id, .activeWorkspace.id] | all(.[]; type == "number"))) | not
+              then error("monitor")
+              elif (.[0] |
                 .disabled == false and .dpmsStatus == true and .mirrorOf == "none"
                 and .activeWorkspace.type == "normal"
                 and .specialWorkspace.type == "" and .specialWorkspace.name == ""
-                and (.specialWorkspace.address == "" or .specialWorkspace.address == "0x0")
-                and (.id | type == "number") and (.name | type == "string")
-                and (.activeWorkspace.id | type == "number"))
+                and (.specialWorkspace.address == "" or .specialWorkspace.address == "0x0"))
               then .[0] | [.id, .name, .activeWorkspace.id] | @tsv
-              else error("unsupported focused monitor") end
+              else null | halt_error(24) end
             else error("monitors") end
         "#,
         )?;
@@ -256,24 +342,32 @@ impl WindowBackend for Omarchy {
         // Interpolate only validated numeric values into the fixed jq program.
         // Use lexical variables so both filters share exactly the same eligibility checks.
         let prefix = format!("{workspace} as $workspace | {monitor_id} as $monitor |");
+        // Hyprland 0.57.2 may return visible=true for an ordinary unpinned
+        // client on an inactive regular workspace. Active workspace ownership
+        // was confirmed above; pinned clients and visible special/unknown
+        // workspace clients on this monitor still participate in the check.
         let clients = Self::query(
             "clients",
             &format!(
                 r#"{TILED_WINDOW}
             {prefix}
-            if type == "array" and all(.[]; type == "object"
-              and (.workspace.id | type == "number") and (.monitor | type == "number"))
+            if type == "array" and all(.[]; valid_membership)
             then [.[] | select(.workspace.id == $workspace
-                or (.monitor == $monitor and (.visible != false or .pinned != false)))]
+                or (.monitor == $monitor and (.pinned
+                  or (.visible and (.workspace.type != "normal" or .workspace.id <= 0)))))]
               | if length == 2 then .[] | tiled_row($workspace; $monitor)
-                else error("unsupported client topology") end
+                else null | halt_error(25) end
             else error("clients") end
         "#
             ),
         )?;
         let active = Self::query(
             "activewindow",
-            &format!("{TILED_WINDOW} {prefix} tiled_row($workspace; $monitor)"),
+            &format!(
+                r#"{TILED_WINDOW} {prefix}
+                if type == "object" and length == 0 then null | halt_error(27)
+                else tiled_row($workspace; $monitor) end"#
+            ),
         )?;
         WindowSnapshot::parse(
             workspace,

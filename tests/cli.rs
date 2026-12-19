@@ -502,3 +502,141 @@ fn window_unverified_outcomes_are_never_retried() {
         assert_eq!(fixture.dispatches().lines().count(), 1);
     }
 }
+
+#[test]
+fn window_uses_workspace_membership_for_visible_inactive_clients() {
+    let fixture = window_fixture();
+    let first = window_json("0x11", 0, 0);
+    let second = window_json("0x22", 110, 0);
+    // Hyprland 0.57.2 reports visible=true for unpinned ordinary clients on
+    // an inactive regular workspace on the same monitor.
+    let inactive = window_json("0x33", 0, 0).replace("\"id\":1", "\"id\":2");
+    fixture.write("clients-json", &format!("[{first},{second},{inactive}]"));
+    let plan = fixture.run(&["plan", "window", "right"]);
+    assert!(plan.status.success(), "{plan:?}");
+    assert!(stdout(&plan).contains("No desktop action dispatched."));
+    assert_eq!(fixture.dispatches(), "");
+
+    // Pinned clients and visible special/unknown-workspace clients can
+    // affect the focused monitor and must still prevent a plan.
+    for interfering in [
+        inactive.replace("\"pinned\":false", "\"pinned\":true"),
+        inactive
+            .replace("\"pinned\":false", "\"pinned\":true")
+            .replace("\"visible\":true", "\"visible\":false"),
+        inactive.replace("\"pinned\":false", "\"pinned\":null"),
+        inactive.replace("\"type\":\"normal\"", "\"type\":\"special\""),
+        inactive.replace("\"id\":2", "\"id\":-1"),
+    ] {
+        fixture.write("clients-json", &format!("[{first},{second},{interfering}]"));
+        let output = fixture.run(&["apply", "window", "right"]);
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(fixture.dispatches(), "");
+    }
+}
+
+#[test]
+fn window_diagnostics_distinguish_unsupported_workspace_and_malformed_responses() {
+    let fixture = window_fixture();
+    let workspace = fs::read_to_string(fixture.path("workspace-json")).unwrap();
+    for (needle, replacement, expected) in [
+        ("\"windows\":2", "\"windows\":3", "exactly two windows"),
+        (
+            "\"windows\":2",
+            "\"windows\":\"2\"",
+            "malformed activeworkspace",
+        ),
+        (
+            "\"hasfullscreen\":false",
+            "\"hasfullscreen\":true",
+            "fullscreen",
+        ),
+        (
+            "\"tiledLayout\":\"dwindle\"",
+            "\"tiledLayout\":\"scrolling\"",
+            "layout",
+        ),
+    ] {
+        fixture.write("workspace-json", &workspace.replace(needle, replacement));
+        let output = fixture.run(&["plan", "window", "right"]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+        assert_eq!(fixture.dispatches(), "");
+    }
+    fixture.write("workspace-json", &workspace);
+    let monitors = fs::read_to_string(fixture.path("monitors-json")).unwrap();
+    for (replacement, expected) in [
+        ("\"focused\":false", "unsupported focused monitor"),
+        ("\"focused\":null", "malformed monitors"),
+    ] {
+        fixture.write(
+            "monitors-json",
+            &monitors.replace("\"focused\":true", replacement),
+        );
+        let output = fixture.run(&["plan", "window", "right"]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+    }
+    fixture.write("monitors-json", &monitors);
+    let second = fs::read_to_string(fixture.path("second")).unwrap();
+    for (replacement, expected) in [
+        ("\"floating\":true", "unsupported tiled window"),
+        ("\"floating\":null", "malformed clients"),
+    ] {
+        fixture.write("second", &second.replace("\"floating\":false", replacement));
+        let output = fixture.run(&["plan", "window", "right"]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+    }
+    fixture.write("second", &second);
+    fixture.write("active", "empty-window");
+    fixture.write("empty-window", "{}");
+    let output = fixture.run(&["plan", "window", "right"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("no window focused"),
+        "{output:?}"
+    );
+    fixture.write("active", "first");
+    fixture.write("clients-json", "fixture-secret-invalid-json");
+    let output = fixture.run(&["plan", "window", "right"]);
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("malformed clients"), "{output:?}");
+    assert!(!error.contains("fixture-secret"));
+    assert_eq!(fixture.dispatches(), "");
+}
+
+#[test]
+fn window_diagnostics_distinguish_missing_helpers_without_leaking_stderr() {
+    let fixture = window_fixture();
+    fixture.script(
+        "jq",
+        "#!/bin/sh\nprintf 'fixture-secret-error\\n' >&2\nexit 127\n",
+    );
+    let output = fixture.run(&["plan", "window", "right"]);
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("jq helper unavailable"), "{output:?}");
+    assert!(!error.contains("fixture-secret"));
+    assert_eq!(fixture.dispatches(), "");
+
+    let fixture = window_fixture();
+    fixture.script("hyprctl", "#!/bin/sh\nexit 127\n");
+    let output = fixture.run(&["plan", "window", "right"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("hyprctl helper unavailable"),
+        "{output:?}"
+    );
+    assert_eq!(fixture.dispatches(), "");
+}
