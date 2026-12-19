@@ -126,11 +126,30 @@ The maintainer verified implementation commit [`c294c93856638cc3c1812d1d465fca63
 | Forward move-and-follow | Verified workspace 3 → workspace 4 |
 | Return move-and-follow | Verified workspace 4 → workspace 3 |
 
-During development, live read-only discovery recognized ten move-and-follow slots and the planner correctly refused the active three-window workspace. Synthetic tests cover empty and absent destinations, occupied and foreign-monitor destination rejection, unsupported configurations, changed state or bindings, and failed postconditions. The maintainer's live acceptance confirms the round-trip move-and-follow path; the specific empty-versus-absent destination cases were not separately recorded. Occupied-destination rejection has synthetic coverage only; multi-monitor movement and silent movement remain unsupported and were not live-tested. The existing version gate, explicit single-action consent, sole-source eligibility, same-monitor destination checks, and stopping on any unverified result remain applicable. M1C and release review remain pending.
+During development, live read-only discovery recognized ten move-and-follow slots and the planner correctly refused the active three-window workspace. Synthetic tests cover empty and absent destinations, occupied and foreign-monitor destination rejection, unsupported configurations, changed state or bindings, and failed postconditions. The maintainer's live acceptance confirms the round-trip move-and-follow path; the specific empty-versus-absent destination cases were not separately recorded. Occupied-destination rejection has synthetic coverage only; multi-monitor movement and silent movement remain unsupported and were not live-tested. The existing version gate, explicit single-action consent, sole-source eligibility, same-monitor destination checks, and stopping on any unverified result remain applicable. Broader M1C capabilities and release review remain pending.
 
-### M1C.1 proposed maintainer acceptance
+### M1C.1 maintainer-approved real-session acceptance
 
-After review and explicit authorization, use disposable supported targets in one Hyprland session. Run `status` in another terminal; verify an idle/available lease. Exercise each existing apply path with appropriate disposable topology, then check that `status` reports the verified or no-action terminal outcome and available lease. During an explicitly approved test operation, invoke `stop` independently from the same session. Interpret before-dispatch versus after-commit acknowledgment literally; inspect actual focus/workspace after any potentially delivered outcome. Verify that overlapping applies are rejected and an explicit fresh request can proceed once the lease is available. Normal native operations may complete before human Stop can be issued; deterministic cancellation boundaries are covered with fake helpers. Do not intentionally hang or kill a personal compositor. Real-session acceptance remains pending.
+The maintainer verified implementation commit [`2176f217561a09fa3689894ce644370478f5a03f`](https://github.com/fsilverio-dev/OmaSky-native/commit/2176f217561a09fa3689894ce644370478f5a03f) ([issue #10](https://github.com/fsilverio-dev/OmaSky-native/issues/10), [PR #11](https://github.com/fsilverio-dev/OmaSky-native/pull/11)).
+
+| Check | Maintainer-observed result |
+| --- | --- |
+| Workspace navigation | Passed |
+| Window move-and-follow | Workspace 3 → 4 → 3 |
+| Status reporting and idle Stop | Passed |
+| Independent pre-dispatch cancellation | Acknowledged, stopped before dispatch |
+| Lease recovery | Single-flight available after cancellation |
+
+Observed cancellation and status output:
+
+```text
+Stop acknowledged before dispatch; no dispatch may start for this action.
+OmaSky: stopped before dispatch
+Execution: stopped-before-dispatch
+Single-flight: available
+```
+
+Directional window focus under the lifecycle controller, overlapping applies, dispatch-boundary races, postcommit Stop, hung helpers, crashes, malformed state, session isolation and unrelated-process survival retain synthetic coverage. The maintainer did not report separate live validation of these cases or live latency measurements. The synthetic timing results above retain their original scope. Stop cannot undo a delivered action. Physical takeover, session-lock integration, clipboard and multi-step execution remain deferred.
 
 ## Interface references
 
