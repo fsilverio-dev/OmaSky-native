@@ -1,5 +1,8 @@
 use omasky::omarchy::Omarchy;
-use omasky::runtime::{Backend, Outcome, Result, Snapshot, WorkspaceId, apply, plan};
+use omasky::runtime::{
+    Backend, Direction, Outcome, Result, Snapshot, WorkspaceId, apply, apply_window, plan,
+    plan_window,
+};
 use std::process::ExitCode;
 
 const HELP: &str = "OmaSky — native action runtime (experimental)
@@ -10,11 +13,13 @@ Usage:
   omasky state
   omasky plan workspace ID
   omasky apply workspace ID
+  omasky plan window DIRECTION
+  omasky apply window DIRECTION
   omasky --help
   omasky --version
 
-The first four commands do not dispatch an action. Apply explicitly requests
-one native workspace focus change; review the source before real-session use.
+Directions: left, right, up, down. Discovery and plan do not dispatch actions.
+Apply explicitly requests one native focus change; review the source before real-session use.
 ";
 
 fn print_state(state: &Snapshot) {
@@ -41,9 +46,16 @@ fn run(args: &[String]) -> Result<()> {
             let bindings = backend.bindings()?;
             print_state(&state);
             println!("Binding records: {}", bindings.record_count());
-            println!("Supported workspace targets: {}", bindings.supported().len());
-            if bindings.supported().is_empty() {
-                return Err("no supported native workspace bindings found");
+            println!(
+                "Supported workspace targets: {}",
+                bindings.supported().len()
+            );
+            println!(
+                "Supported window directions: {}",
+                bindings.directions().len()
+            );
+            if bindings.supported().is_empty() && bindings.directions().is_empty() {
+                return Err("no supported native focus bindings found");
             }
             println!("Discovery ready (no desktop action dispatched).");
         }
@@ -58,8 +70,13 @@ fn run(args: &[String]) -> Result<()> {
                     println!("{target}: {chord}");
                 }
             }
-            if catalog.supported().is_empty() {
-                return Err("no supported native workspace bindings found");
+            for (direction, chords) in catalog.directions() {
+                for chord in chords {
+                    println!("Window {direction}: {chord}");
+                }
+            }
+            if catalog.supported().is_empty() && catalog.directions().is_empty() {
+                return Err("no supported native focus bindings found");
             }
         }
         [command, action, target] if command == "plan" && action == "workspace" => {
@@ -79,6 +96,21 @@ fn run(args: &[String]) -> Result<()> {
                 Outcome::AlreadyFocused(actual) => println!("Already on workspace {actual}; no action sent."),
                 Outcome::Verified(actual) => println!("Verified active workspace: {actual}"),
             }
+        }
+        [command, action, target] if command == "plan" && action == "window" => {
+            let direction: Direction = target.parse()?;
+            let proposed = plan_window(&Omarchy::connect()?, direction)?;
+            println!("Plan: focus window {}", proposed.direction);
+            println!("Expected: unique tiled neighbour on the focused workspace and monitor");
+            for chord in proposed.chords {
+                println!("Matching binding: {chord}");
+            }
+            println!("No desktop action dispatched.");
+        }
+        [command, action, target] if command == "apply" && action == "window" => {
+            let direction: Direction = target.parse()?;
+            apply_window(&Omarchy::connect()?, direction)?;
+            println!("Verified active window: {direction} tiled neighbour");
         }
         _ => return Err("unsupported command; see --help"),
     }

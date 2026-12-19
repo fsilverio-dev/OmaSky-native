@@ -2,6 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+mod window;
+pub use window::{Direction, WindowBackend, WindowPlan, WindowSnapshot, apply_window, plan_window};
+
 pub type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -100,16 +103,47 @@ fn declared_focus(dispatcher: &str, argument: &str) -> Option<FocusTarget> {
     (target.expression() == argument).then_some(target)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BindingAction {
+    Workspace(FocusTarget),
+    Window(Direction),
+}
+
+fn declared_action(dispatcher: &str, argument: &str) -> Option<BindingAction> {
+    if dispatcher != "lua" {
+        return None;
+    }
+    Direction::ALL
+        .into_iter()
+        .find(|direction| direction.expression() == argument)
+        .map(BindingAction::Window)
+        .or_else(|| declared_focus(dispatcher, argument).map(BindingAction::Workspace))
+}
+
+// A directional record must describe a single chord. Omarchy formats a
+// chord as optional modifiers followed by one key, and joins alternatives
+// with " / ". Keep the key and modifiers dynamic.
+fn single_direction_chord(chord: &str) -> bool {
+    let (modifiers, key) = chord.rsplit_once(" + ").unwrap_or(("", chord));
+    !modifiers.contains(['+', '/', ',', '&'])
+        && !key.is_empty()
+        && !key.chars().any(char::is_whitespace)
+        && (key.chars().count() == 1 || !key.contains(['+', '/', ',', '&']))
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct BindingCatalog {
     record_count: usize,
     focus: BTreeMap<FocusTarget, BTreeSet<String>>,
+    directions: BTreeMap<Direction, BTreeSet<String>>,
 }
 
 impl BindingCatalog {
     pub fn parse(records: &str) -> Result<Self> {
         let mut entries = BTreeMap::new();
         let mut ambiguous = BTreeSet::new();
+        let mut individual = BTreeMap::new();
+        let mut ambiguous_individual = BTreeSet::new();
         let mut record_count = 0;
         for line in records.lines().filter(|line| !line.trim().is_empty()) {
             let mut fields = line.splitn(3, '\t');
@@ -122,7 +156,16 @@ impl BindingCatalog {
                 return Err("invalid binding chord");
             }
             record_count += 1;
-            let target = declared_focus(dispatcher, argument);
+            let target = declared_action(dispatcher, argument);
+            // Omarchy may combine alternative chords into one display row.
+            // Check each constituent for collisions with a directional row.
+            for member in chord.split(" / ").map(str::trim) {
+                if let Some(previous) = individual.insert(member.to_owned(), target) {
+                    if previous != target {
+                        ambiguous_individual.insert(member.to_owned());
+                    }
+                }
+            }
             if let Some(previous) = entries.insert(chord.to_owned(), target) {
                 if previous != target {
                     ambiguous.insert(chord.to_owned());
@@ -133,16 +176,27 @@ impl BindingCatalog {
             return Err("no Omarchy binding records found");
         }
         let mut focus: BTreeMap<FocusTarget, BTreeSet<String>> = BTreeMap::new();
+        let mut directions: BTreeMap<Direction, BTreeSet<String>> = BTreeMap::new();
         for (chord, target) in entries {
-            if let Some(target) = target {
-                if !ambiguous.contains(&chord) {
+            if ambiguous.contains(&chord) {
+                continue;
+            }
+            match target {
+                Some(BindingAction::Workspace(target)) => {
                     focus.entry(target).or_default().insert(chord);
                 }
+                Some(BindingAction::Window(direction))
+                    if single_direction_chord(&chord) && !ambiguous_individual.contains(&chord) =>
+                {
+                    directions.entry(direction).or_default().insert(chord);
+                }
+                _ => {}
             }
         }
         Ok(Self {
             record_count,
             focus,
+            directions,
         })
     }
 
@@ -152,6 +206,10 @@ impl BindingCatalog {
 
     pub fn supported(&self) -> &BTreeMap<FocusTarget, BTreeSet<String>> {
         &self.focus
+    }
+
+    pub fn directions(&self) -> &BTreeMap<Direction, BTreeSet<String>> {
+        &self.directions
     }
 }
 

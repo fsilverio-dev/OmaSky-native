@@ -1,5 +1,6 @@
 use crate::runtime::{
-    ActiveWindow, Backend, BindingCatalog, FocusTarget, Result, Snapshot, WorkspaceId,
+    ActiveWindow, Backend, BindingCatalog, Direction, FocusTarget, Result, Snapshot, WindowBackend,
+    WindowSnapshot, WorkspaceId,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -111,6 +112,18 @@ impl Omarchy {
         let result = Self::checked(output, "invalid compositor response or jq unavailable")?;
         Ok(result.trim_end_matches('\n').to_owned())
     }
+    // Called exclusively with a reconstructed typed focus expression.
+    fn dispatch_expression(expression: &str) -> Result<()> {
+        let output = Self::bounded("5s", "omarchy-menu-keybindings")
+            .args(["--dispatch", "lua", expression])
+            .output()
+            .map_err(|_| "cannot start bounded native focus dispatch")?;
+        let result = Self::checked(output, "native focus dispatch failed; outcome unverified")?;
+        if result.trim() != "ok" {
+            return Err("native dispatch did not acknowledge success; outcome unverified");
+        }
+        Ok(())
+    }
 }
 
 impl Backend for Omarchy {
@@ -170,16 +183,110 @@ impl Backend for Omarchy {
     }
 
     fn dispatch_focus(&self, target: FocusTarget) -> Result<()> {
-        let expression = target.expression();
-        let output = Self::bounded("5s", "omarchy-menu-keybindings")
-            .args(["--dispatch", "lua", &expression])
-            .output()
-            .map_err(|_| "cannot start bounded native workspace dispatch")?;
-        let result = Self::checked(output, "native workspace dispatch failed; outcome unverified")?;
-        if result.trim() != "ok" {
-            return Err("native dispatch did not acknowledge success; outcome unverified");
+        Self::dispatch_expression(&target.expression())
+    }
+}
+
+// The supported 0.57.2 interface exposes these flags explicitly. Every
+// required property must be present; jq comparisons reject missing values.
+// Only the ephemeral identity and rectangle leave jq.
+const TILED_WINDOW: &str = r#"
+    def tiled_row($workspace; $monitor):
+      if type == "object" and (.address | type == "string")
+        and .workspace.id == $workspace and .workspace.type == "normal"
+        and .monitor == $monitor and .mapped == true and .visible == true
+        and .hidden == false and .acceptsInput == true and .floating == false
+        and .pinned == false and .pinFullscreened == false
+        and .fullscreen == 0 and .fullscreenClient == 0
+        and .grouped == [] and .swallowing == "0x0"
+        and (.at | type == "array" and length == 2 and all(.[]; type == "number" and floor == .))
+        and (.size | type == "array" and length == 2 and all(.[]; type == "number" and floor == .))
+      then [.address, .workspace.id, .at[], .size[]] | @tsv
+      else error("unsupported tiled window") end;
+"#;
+
+impl WindowBackend for Omarchy {
+    fn window_snapshot(&self) -> Result<WindowSnapshot> {
+        let workspace_context = Self::query(
+            "activeworkspace",
+            r#"
+            if type == "object" and .type == "normal"
+              and (.id | type == "number") and (.monitor | type == "string")
+              and (.monitorID | type == "number") and .windows == 2
+              and .hasfullscreen == false
+              and (.tiledLayout == "dwindle" or .tiledLayout == "master")
+            then [.id, .monitor, .monitorID, .tiledLayout] | @tsv
+            else error("unsupported active workspace") end
+        "#,
+        )?;
+        let fields: Vec<_> = workspace_context.split('\t').collect();
+        let [workspace, monitor, monitor_id, layout] = fields.as_slice() else {
+            return Err("invalid active workspace context");
+        };
+        let workspace: WorkspaceId = workspace.parse()?;
+        let monitor_id: u32 = monitor_id
+            .parse()
+            .map_err(|_| "invalid focused monitor ID")?;
+        if !valid_monitor(monitor) {
+            return Err("invalid focused monitor");
         }
-        Ok(())
+
+        // Refuse special-workspace overlays and inconsistent monitor ownership.
+        let monitor_row = Self::query(
+            "monitors",
+            r#"
+            if type == "array" and all(.[]; (.focused | type == "boolean")) then
+              [.[] | select(.focused)] |
+              if length == 1 and (.[0] |
+                .disabled == false and .dpmsStatus == true and .mirrorOf == "none"
+                and .activeWorkspace.type == "normal"
+                and .specialWorkspace.type == "" and .specialWorkspace.name == ""
+                and (.specialWorkspace.address == "" or .specialWorkspace.address == "0x0")
+                and (.id | type == "number") and (.name | type == "string")
+                and (.activeWorkspace.id | type == "number"))
+              then .[0] | [.id, .name, .activeWorkspace.id] | @tsv
+              else error("unsupported focused monitor") end
+            else error("monitors") end
+        "#,
+        )?;
+        if monitor_row != format!("{monitor_id}\t{monitor}\t{workspace}") {
+            return Err("active workspace and focused monitor disagree");
+        }
+
+        // Interpolate only validated numeric values into the fixed jq program.
+        // Use lexical variables so both filters share exactly the same eligibility checks.
+        let prefix = format!("{workspace} as $workspace | {monitor_id} as $monitor |");
+        let clients = Self::query(
+            "clients",
+            &format!(
+                r#"{TILED_WINDOW}
+            {prefix}
+            if type == "array" and all(.[]; type == "object"
+              and (.workspace.id | type == "number") and (.monitor | type == "number"))
+            then [.[] | select(.workspace.id == $workspace
+                or (.monitor == $monitor and (.visible != false or .pinned != false)))]
+              | if length == 2 then .[] | tiled_row($workspace; $monitor)
+                else error("unsupported client topology") end
+            else error("clients") end
+        "#
+            ),
+        )?;
+        let active = Self::query(
+            "activewindow",
+            &format!("{TILED_WINDOW} {prefix} tiled_row($workspace; $monitor)"),
+        )?;
+        WindowSnapshot::parse(
+            workspace,
+            (*monitor).to_owned(),
+            monitor_id,
+            (*layout).to_owned(),
+            &active,
+            &clients,
+        )
+    }
+
+    fn dispatch_window(&self, direction: Direction) -> Result<()> {
+        Self::dispatch_expression(direction.expression())
     }
 }
 
