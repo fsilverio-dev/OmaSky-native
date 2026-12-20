@@ -1529,3 +1529,16 @@ fn lifecycle_supervision_restores_wait_semantics_and_preserves_unrelated_process
     assert!(!action.status.success());
     assert!(still_running, "Stop terminated an unrelated process");
 }
+
+#[test]
+fn screenshot_cli_apply_is_disabled_before_any_helper_or_file_write() {
+    let fixture = Fixture::new();
+    let path = fixture.path("blocked.png");
+    let output = fixture.run(&[
+        "apply", "screenshot", "monitor", "eDP-1", "--save", path.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("live screenshot capture is disabled"));
+    assert!(!path.exists());
+    assert_eq!(fixture.dispatches(), "");
+}

@@ -8,7 +8,7 @@ OmaSky is an independent open-source project for Omarchy on Arch Linux with Hypr
 
 ## Status
 
-**M0, M1A and M1B accepted on Arch Linux, Omarchy and Hyprland 0.57.2; no release.** M1A real-session acceptance on the maintainer’s ThinkPad confirmed 259 discovered binding records, ten workspace slots, four directional bindings, rejection of a three-window topology, and verified planning and execution in all four directions with two disposable tiled terminals on workspace 3 using dwindle. See [acceptance details](docs/architecture.md#acceptance). M1B real-session acceptance on Omarchy 4.6.1-1 confirmed read-only movement planning, recognition of the native SUPER SHIFT + 4 and SUPER SHIFT + 3 bindings, and verified move-and-follow from workspace 3 to 4 and back. Occupied-destination rejection has synthetic coverage; multi-monitor and silent movement remain outside live acceptance. M1C.1 passed maintainer real-session acceptance for workspace navigation, window movement 3 → 4 → 3, status reporting, idle Stop, independent pre-dispatch cancellation and lease release. See [M1C.1 acceptance details](docs/architecture.md#m1c1-maintainer-approved-real-session-acceptance). Postcommit Stop, contention, hung helpers and crash recovery remain synthetic coverage. There is no GUI, model integration, clipboard access, background daemon, microphone or screen capture yet.
+**M0, M1A and M1B accepted on Arch Linux, Omarchy and Hyprland 0.57.2; no release.** M1A real-session acceptance on the maintainer’s ThinkPad confirmed 259 discovered binding records, ten workspace slots, four directional bindings, rejection of a three-window topology, and verified planning and execution in all four directions with two disposable tiled terminals on workspace 3 using dwindle. See [acceptance details](docs/architecture.md#acceptance). M1B real-session acceptance on Omarchy 4.6.1-1 confirmed read-only movement planning, recognition of the native SUPER SHIFT + 4 and SUPER SHIFT + 3 bindings, and verified move-and-follow from workspace 3 to 4 and back. Occupied-destination rejection has synthetic coverage; multi-monitor and silent movement remain outside live acceptance. M1C.1 passed maintainer real-session acceptance for workspace navigation, window movement 3 → 4 → 3, status reporting, idle Stop, independent pre-dispatch cancellation and lease release. See [M1C.1 acceptance details](docs/architecture.md#m1c1-maintainer-approved-real-session-acceptance). Postcommit Stop, contention, hung helpers and crash recovery remain synthetic coverage. M1C.3 provides a synthetic-tested monitor-to-file screenshot path; live capture remains disabled pending separate maintainer approval. There is no GUI, model integration, clipboard access, background daemon or microphone yet.
 
 The runtime intentionally starts with no third-party Rust crates. On a live Omarchy desktop it expects the user-installed `omarchy-menu-keybindings`, `hyprctl`, `jq` and GNU `timeout` helpers. Rust 1.85 or newer and Cargo are needed for source builds. Run as a normal user; do not use sudo to launch OmaSky.
 
@@ -61,6 +61,14 @@ An acknowledgment before dispatch guarantees that the stopped operation cannot b
 The controller requires a private `XDG_RUNTIME_DIR` and the compositor session signature. It stores only a bounded phase record and two lock files in a mode-0700 directory under the runtime directory. Private helper supervision is bounded and checks Stop while waiting. An inherited lease prevents a fresh action while an orphaned, already-issued bounded helper is still alive after a controller crash. Do not remove lock files while a lease is held.
 
 M1C.1 does not monitor keyboard or pointer activity, global shortcuts or lock state. Stop must be invoked explicitly. See [execution lifecycle architecture](docs/architecture.md#m1c1-execution-lifecycle) for transitions, crash recovery and measured synthetic Stop latency.
+
+## Monitor screenshots (live capture disabled)
+
+```sh
+./target/release/omasky plan screenshot monitor eDP-1 --save /absolute/path/new.png
+```
+
+Planning checks a named output, unlocked session and an explicit new destination without capturing or writing a file. The corresponding `apply screenshot monitor CONNECTOR --save ABSOLUTE.png` is gated off in the production executable until the non-atomic lock-transition limitation is accepted or compositor protection is verified. No environment or CLI flag enables it. See [M1C.3 scope](docs/architecture.md#m1c3-monitor-to-file-screenshot).
 
 ## Direction
 

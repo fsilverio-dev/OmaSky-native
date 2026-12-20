@@ -388,6 +388,19 @@ impl Execution {
         self.session.write(Phase::Verifying)
     }
 
+    // Publication is a second side-effect boundary within an already
+    // committed capture. Stop and the atomic publication syscall share the
+    // gate. Callers must finish all preparation before entering this closure.
+    pub(crate) fn publish(&self, operation: impl FnOnce() -> Result<()>) -> Result<()> {
+        let _gate = self.session.gate()?;
+        let phase = self.session.read(true)?;
+        Self::allowed(phase)?;
+        if phase != Phase::Verifying {
+            return Err("publication requires verified capture preparation");
+        }
+        operation()
+    }
+
     fn finish<T>(&self, result: Result<T>) -> Result<T> {
         let _gate = self.session.gate()?;
         let phase = self.session.read(true)?;

@@ -1,5 +1,6 @@
 use omasky::lifecycle::{self, Execution};
 use omasky::omarchy::Omarchy;
+use omasky::screenshot;
 use omasky::runtime::{
     Backend, Direction, Outcome, Result, Snapshot, WorkspaceId, WorkspaceSlot, apply, apply_move,
     apply_window, plan, plan_move, plan_window,
@@ -20,11 +21,13 @@ Usage:
   omasky apply window DIRECTION
   omasky plan move window workspace SLOT
   omasky apply move window workspace SLOT
+  omasky plan screenshot monitor CONNECTOR --save ABSOLUTE.png
+  omasky apply screenshot monitor CONNECTOR --save ABSOLUTE.png
   omasky --help
   omasky --version
 
 Directions: left, right, up, down. Discovery and plan do not dispatch actions.
-Apply explicitly requests one native focus or move-and-follow action; review the source before real-session use.
+Apply explicitly requests one native action. Live screenshot capture is disabled pending review.
 ";
 
 fn print_state(state: &Snapshot) {
@@ -169,6 +172,23 @@ fn run(args: &[String]) -> Result<()> {
             let actual =
                 Execution::run(|execution| apply_move(&Omarchy::for_execution(execution)?, slot))?;
             println!("Verified moved window active on workspace: {actual}");
+        }
+        [command, action, target, monitor, save, path]
+            if command == "plan"
+                && action == "screenshot"
+                && target == "monitor"
+                && save == "--save" =>
+        {
+            screenshot::plan_monitor(monitor, path)?;
+        }
+        [command, action, target, monitor, save, path]
+            if command == "apply"
+                && action == "screenshot"
+                && target == "monitor"
+                && save == "--save" =>
+        {
+            screenshot::apply_monitor(monitor, path)?;
+            println!("PNG published to the authorized new file; structure verified.");
         }
         _ => return Err("unsupported command; see --help"),
     }

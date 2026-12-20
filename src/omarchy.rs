@@ -85,16 +85,17 @@ impl<'a> Omarchy<'a> {
         Ok(backend)
     }
 
-    fn output(&self, command: &mut Command, commit: bool, seconds: u64) -> Result<Output> {
+    pub(crate) fn output(&self, command: &mut Command, commit: bool, seconds: u64) -> Result<Output> {
         let helper = Helper::spawn(command, self.execution, commit)?;
         let (output, _) = collect(helper, None, self.execution, Duration::from_secs(seconds))?;
         Ok(output)
     }
 
-    fn bounded(seconds: &str, program: &str) -> Command {
+    pub(crate) fn bounded(seconds: &str, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new("timeout");
         command
-            .args(["--kill-after=1s", seconds, program])
+            .args(["--kill-after=1s", seconds])
+            .arg(program)
             .stdin(Stdio::null())
             .stderr(Stdio::null());
         command
@@ -149,7 +150,7 @@ impl<'a> Omarchy<'a> {
 
     /// Filter only required fields via jq. Never output or store window titles,
     /// process metadata, compositor logs or full JSON.
-    fn query(&self, query: &str, filter: &str) -> Result<String> {
+    pub(crate) fn query(&self, query: &str, filter: &str) -> Result<String> {
         let mut compositor = Helper::spawn(
             Self::bounded("5s", "hyprctl").args(["-j", query]),
             self.execution,
