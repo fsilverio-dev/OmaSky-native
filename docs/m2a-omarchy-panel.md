@@ -149,3 +149,22 @@ omarchy-shell shell listPlugins |
 ```
 
 Poll the last command after the asynchronous scan if needed. Confirm the surface is gone and the user bar layout and bindings remain intact. No shell restart or stock file change is part of the normal rollback.
+
+
+## Maintainer native acceptance — 2026-12-20 (Ecuador local time)
+
+The maintainer exercised implementation commit `4df0de69f404f41fe19157bcda6395c0f3a75825` on the ThinkPad. The following evidence was supplied in the local terminal transcript and panel screenshots; the cloud reviewer did not operate the physical session.
+
+| Check | Native evidence |
+| --- | --- |
+| Installed host | Omarchy 4.6.1-1; Hyprland package 0.57.2-12.1, source revision `11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947`; Quickshell package 0.3.2.r7.g2b4501a-15, revision `2b4501a282689792b62e94f3fb30d8f512324fe6`; Qt base and declarative 6.12.1-1. |
+| Source parity | All seven installed files matched Git blob hashes from the reviewed Omarchy pin: shell.qml, PluginRegistry.qml, PluginShellApi.qml, Color.qml, Style.qml, OverlayWindow.qml and omarchy-plugin-validate. |
+| Regression | Clean checkout at the tested commit, 61 locked offline Rust tests passed (28 library, 1 binary, 32 CLI); locked offline release build passed. |
+| Registration and launch | Initially absent; staged plugin validated and appeared disabled, inactive, third-party, panel-only. Enable and summon returned success. Screenshot demonstrated the native panel with themed colors and keyboard input. |
+| Simulation | Capitalized `Workspace 4` refused; lowercase `workspace 4` preview and completion displayed. Maintainer confirmed no actual workspace switch. Maintainer subsequently reported the interactive checks worked; individual Stop, Cancel, toggle and theme-change results were not separately logged. |
+| Focus | Maintainer could not paste a screenshot into the underlying chat while the overlay was open and could do so after dismissal. This is consistent with exclusive overlay keyboard focus, not proof of a stable underlying client address or a general clipboard guarantee. |
+| Dismissal and rollback | The state call reported `unknown` after dismissal. Hide/disable followed by moving the temporary plugin out of the registry and rescan succeeded. Filtered registry absence returned `true`. The backup was preserved. |
+
+The host integration, simulated command flow and rollback are demonstrated. Exact before/during/after client identity, window-count evidence, duplicate summon with a different payload, and a distinct scale-change result were not separately captured in the supplied native evidence. These must not be claimed as verified. The UI remains simulation-only.
+
+For M2B, treat the overlay's exclusive keyboard focus as part of the action boundary. Establish the intended desktop target independently of the overlay, revalidate it before any confirmed execution, and refuse ambiguous or stale targets. Do not assume focus restoration or use clipboard delivery as a fallback. A case-insensitive user-facing command parser is a usability candidate for M2B; the M2A fixture intentionally uses an exact lowercase match.
