@@ -10,12 +10,10 @@ This independent Omarchy project begins from the comparative research of the ear
 | [M1C.1](https://github.com/fsilverio-dev/OmaSky-native/issues/10) | Execution lifecycle, single-flight and independent Stop — maintainer accepted |
 | [M1C.2](https://github.com/fsilverio-dev/OmaSky-native/issues/12) | Focus-sensitive Universal copy/paste — blocked on native guard |
 | [M1C.3](https://github.com/fsilverio-dev/OmaSky-native/issues/14) | Monitor-to-file screenshots — synthetic implementation and maintainer live gate acceptance; live capture disabled pending lock-transition review |
-| [M2A](https://github.com/fsilverio-dev/OmaSky-native/issues/17) | Installed native host contract and minimal themed UI — next |
-| M2B | Typed Rust/Quickshell bridge and independent Stop |
-| M2C | Simulated UI, isolated verification and performance baseline |
-| M3A–B | Native bar, identity, release compatibility and reversible installation |
-| M4A–C | Local model benchmarks, typed intent and gated on-demand screen interpretation |
-| M5A–C | Local-first voice, passive visual targeting and wider native actions |
+| M2 | Minimal Quickshell interface and theme matching |
+| M3 | Native top bar, independent identity, reversible installation |
+| M4 | Local AI, on-demand screen interpretation and performance |
+| M5 | Progressive voice, annotations and wider Omarchy integration |
 | M6 | Optional local gaze-aware assistance (deferred research) |
 
 ## M0 — Architecture and proof of concept
