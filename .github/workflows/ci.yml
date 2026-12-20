@@ -36,3 +36,50 @@ jobs:
           if ./target/release/omasky apply workspace '3;bad'; then
             exit 1
           fi
+
+  qml:
+    name: Qt 6 headless QML verification
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
+    timeout-minutes: 10
+    env:
+      QT_QPA_PLATFORM: offscreen
+      QT_QUICK_BACKEND: software
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Qt 6 from signed Debian repositories
+        run: |
+          apt-get update
+          qt_version=6.8.2+dfsg-7
+          apt-get install --yes --no-install-recommends             ca-certificates git fonts-dejavu-core qt6-qpa-plugins             qt6-declarative-dev-tools="$qt_version" qml-qt6="$qt_version"             qml6-module-qtqml-workerscript="$qt_version"             qml6-module-qtquick="$qt_version" qml6-module-qtquick-window="$qt_version"             qml6-module-qtquick-controls="$qt_version" qml6-module-qtquick-templates="$qt_version"             qml6-module-qtquick-layouts="$qt_version" qml6-module-qttest="$qt_version"
+          echo /usr/lib/qt6/bin >> "$GITHUB_PATH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint Qt-only components and fixtures
+        run: |
+          qmllint --version
+          qmllint --ignore-settings -E -W 0 ui/omarchy/{CommandInput,Simulation,PanelView}.qml             tests/qml/*.qml tests/qml-review/*.qml
+      - name: Run Qt Quick regression tests
+        run: timeout 40 qmltestrunner -input tests/qml
+      - name: Render standalone preview offscreen
+        run: timeout 15 qml tests/qml/Preview.qml -- --smoke
+      - name: Generate dark and light fixture review images
+        run: |
+          mkdir -p "$RUNNER_TEMP/m2a-fixture-previews"
+          cd "$RUNNER_TEMP/m2a-fixture-previews"
+          timeout 35 qmltestrunner -input "$GITHUB_WORKSPACE/tests/qml-review"
+          for palette in dark light; do
+            for phase in idle command-preview confirmation running stopped denied; do
+              test -s "$palette-$phase.png"
+            done
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: m2a-fixture-previews
+          path: ${{ runner.temp }}/m2a-fixture-previews/*.png
+          if-no-files-found: error
+          retention-days: 14
