@@ -53,6 +53,33 @@ cargo +1.100.1 clippy --locked --offline --all-targets -- -D warnings
 
 The preview smoke command exits after a rendered frame. On a local desktop, `qml tests/qml/Preview.qml` with the usual Qt platform environment opens the same isolated fixture interactively.
 
+### CI and fixture review images
+
+The **Qt 6 headless QML verification** job uses a digest-pinned Debian trixie image,
+signed APT packages, and pinned Qt Declarative package versions. It runs strict
+lint on the Qt-only components and fixtures, the lifecycle regression suite, and
+the standalone offscreen rendering smoke test. The existing Rust job runs independently.
+
+Download **m2a-fixture-previews** from the GitHub Actions run summary. It contains
+12 PNGs across light and dark fixture palettes and is retained for 14 days.
+Command preview and confirmation use the same plan screen, with focus on the
+command field and confirmation button respectively. The other images show idle,
+running, stopped, and denied states. These are renders of the actual panel view
+with fixture colors. Native Omarchy theming, compositor placement, and focus
+remain part of native acceptance.
+
+To regenerate the PNGs locally after activating the Qt tools, use an empty
+directory outside the checkout:
+
+```bash
+repo="$PWD"
+output_dir=$(mktemp -d)
+(
+    cd "$output_dir"
+    QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software         timeout 35 qmltestrunner -input "$repo/tests/qml-review"
+)
+```
+
 ## Native acceptance and rollback
 
 Start with read-only inspection from a terminal on the intended Hyprland session in the reviewed repository checkout:

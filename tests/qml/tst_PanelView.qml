@@ -1,10 +1,11 @@
 import QtQuick
 import QtTest
+import "../../ui/omarchy" as OmaSky
 
 Item {
     id: scene
     width: 580
-    height: 420
+    height: 500
 
     TestCase {
         id: suite
@@ -23,6 +24,11 @@ Item {
         Component {
             id: fixture
             PanelFixture { }
+        }
+
+        Component {
+            id: simulationFixture
+            OmaSky.Simulation { }
         }
 
         function init() {
@@ -98,8 +104,66 @@ Item {
             keyClick(Qt.Key_4);
             compare(suite.command.text, "workspace 4");
             keyClick(Qt.Key_V, Qt.ControlModifier);
+            keyClick(Qt.Key_Insert, Qt.ShiftModifier);
+            keyClick(Qt.Key_C, Qt.ControlModifier);
+            keyClick(Qt.Key_X, Qt.ControlModifier);
             mouseClick(suite.command, 5, 5, Qt.MiddleButton);
             compare(suite.command.text, "workspace 4");
+        }
+
+        function test_rapidEditsAndRepeatedSubmissions() {
+            enterWorkspace();
+            keyClick(Qt.Key_Return);
+            keyClick(Qt.Key_Backspace);
+            keyClick(Qt.Key_3);
+            keyClick(Qt.Key_Return);
+            keyClick(Qt.Key_Return);
+            // Let the first planning deadline pass while the new input is denied.
+            wait(250);
+            compare(suite.status.text, "Command unavailable. Try workspace 4.");
+            compare(suite.confirm.visible, false);
+            keyClick(Qt.Key_Backspace);
+            keyClick(Qt.Key_4);
+            keyClick(Qt.Key_Return);
+            keyClick(Qt.Key_Return);
+            tryCompare(suite.confirm, "visible", true);
+            compare(suite.command.activeFocus, true);
+        }
+
+        function test_closeAndReopenDuringPlanning() {
+            enterWorkspace();
+            keyClick(Qt.Key_Escape);
+            compare(suite.panel.showing, false);
+            suite.panel.showing = true;
+            tryCompare(suite.command, "activeFocus", true);
+            wait(250);
+            compare(suite.command.text, "");
+            compare(suite.confirm.visible, false);
+            compare(suite.preview.visible, true);
+        }
+
+        function test_controllerIgnoresRetiredRequests() {
+            const simulation = createTemporaryObject(simulationFixture, scene);
+            verify(simulation);
+            simulation.preview("workspace 4");
+            simulation.cancel();
+            simulation.cancel();
+            simulation.confirm();
+            compare(simulation.phase, OmaSky.Simulation.Idle);
+            wait(250);
+            compare(simulation.phase, OmaSky.Simulation.Idle);
+
+            simulation.preview("workspace 4");
+            tryCompare(simulation, "phase", OmaSky.Simulation.Preview);
+            simulation.confirm();
+            simulation.confirm();
+            simulation.cancel();
+            compare(simulation.phase, OmaSky.Simulation.Busy);
+            simulation.stop();
+            simulation.stop();
+            simulation.confirm();
+            wait(2150);
+            compare(simulation.phase, OmaSky.Simulation.Stopped);
         }
 
         function test_cancelPlanning() {
@@ -137,18 +201,22 @@ Item {
         }
 
         function test_scaledLayout() {
-            suite.panel.width = 340;
+            suite.panel.width = 300;
+            suite.panel.light = true;
             suite.panel.fontFamily = "monospace";
             suite.panel.bodySize = 21;
             suite.panel.headingSize = 28;
-            suite.panel.panelColor = "#ece8db";
-            suite.panel.textColor = "#151927";
             suite.panel.padding = 22;
             suite.panel.gap = 12;
             verify(suite.panel.height < scene.height);
             enterWorkspace();
             tryCompare(suite.confirm, "visible", true);
             verify(suite.panel.height < scene.height, "Panel height " + suite.panel.height);
+            for (const button of [suite.cancel, suite.confirm, suite.closeButton]) {
+                const position = button.mapToItem(suite.panel, 0, 0);
+                verify(position.x >= 0 && position.x + button.width <= suite.panel.width);
+                verify(position.y >= 0 && position.y + button.height <= suite.panel.height);
+            }
         }
     }
 }
