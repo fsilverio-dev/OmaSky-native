@@ -167,6 +167,10 @@ Single-flight: available
 
 Directional window focus under the lifecycle controller, overlapping applies, dispatch-boundary races, postcommit Stop, hung helpers, crashes, malformed state, session isolation and unrelated-process survival retain synthetic coverage. The maintainer did not report separate live validation of these cases or live latency measurements. The synthetic timing results above retain their original scope. Stop cannot undo a delivered action. Physical takeover, session-lock integration, clipboard and multi-step execution remain deferred.
 
+## M2A presentation boundary
+
+The Omarchy panel presents an in-memory simulation. The Rust runtime is still the independent execution boundary. See the [M2A compatibility and acceptance guide](m2a-omarchy-panel.md) for the loader contract, cloud evidence, and pending native validation.
+
 ## Interface references
 
 - [Omarchy keybinding helper](https://github.com/omacom/omarchy/blob/main/bin/omarchy-menu-keybindings) — record/dispatch format inspected during M0.

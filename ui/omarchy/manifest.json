@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.fsilverio-dev.omasky",
+  "name": "OmaSky",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Preview a simulated workspace action in the Omarchy shell.",
+  "kinds": ["panel"],
+  "entryPoints": {
+    "panel": "Panel.qml"
+  }
+}
